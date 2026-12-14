@@ -31,6 +31,8 @@ def _app(admin_token: str = "change-me") -> FastAPI:
         db=cast(Any, None),
         blobs=cast(Any, None),
         auth_cache=AuthCache(30),
+        redis=cast(Any, None),
+        scripts=cast(Any, None),
     )
     return app
 
@@ -145,3 +147,22 @@ async def test_admin_wrong_token() -> None:
 async def test_unknown_route_uses_error_format(client: httpx.AsyncClient) -> None:
     r = await client.get("/v1/nope")
     assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+
+
+class _RedisDown:
+    async def take_token(self, *_: Any, **__: Any) -> tuple[bool, int]:
+        from redis.exceptions import ConnectionError as RedisConnectionError
+
+        raise RedisConnectionError("connection refused")
+
+
+async def test_redis_down_is_503_not_500_and_never_fails_open() -> None:
+    app = _app()
+    app.dependency_overrides[require_api_key] = lambda: KEY
+    app.state.saferun.scripts = cast(Any, _RedisDown())
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post("/v1/runs", json={"code": "print(1)"})
+    assert r.status_code == 503
+    assert r.json()["error"]["code"] == "unavailable"
+    assert r.headers["retry-after"] == "5"

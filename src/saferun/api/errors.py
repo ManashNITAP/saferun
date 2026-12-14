@@ -10,6 +10,9 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
+from sqlalchemy.exc import OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from saferun.logging import get_logger
@@ -84,6 +87,17 @@ def install_error_handlers(app: FastAPI) -> None:
         code = _STATUS_CODES.get(exc.status_code, "error")
         headers = dict(exc.headers) if exc.headers else None
         return error_response(exc.status_code, code, str(exc.detail), headers=headers)
+
+    async def _dependency_down(_: Request, exc: Exception) -> JSONResponse:
+        # Redis or Postgres unreachable: say "try again" (503), never fail open
+        # (for example, never skip rate limits because Redis is down).
+        log.error("dependency_unavailable", error_type=type(exc).__name__)
+        return error_response(
+            503, "unavailable", "Service temporarily unavailable", headers={"Retry-After": "5"}
+        )
+
+    for exc_type in (RedisConnectionError, RedisTimeoutError, OperationalError):
+        app.add_exception_handler(exc_type, _dependency_down)
 
     @app.exception_handler(Exception)
     async def _unhandled(_: Request, exc: Exception) -> JSONResponse:

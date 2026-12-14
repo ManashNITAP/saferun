@@ -7,10 +7,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import Request
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from saferun.api.auth_cache import AuthCache
 from saferun.config import Settings
+from saferun.queue.lua import Scripts
 from saferun.storage.blobstore import BlobStore
 
 
@@ -21,6 +23,8 @@ class ApiState:
     db: async_sessionmaker[AsyncSession]
     blobs: BlobStore
     auth_cache: AuthCache
+    redis: Redis
+    scripts: Scripts
     extras: dict[str, Any] = field(default_factory=dict)
 
 

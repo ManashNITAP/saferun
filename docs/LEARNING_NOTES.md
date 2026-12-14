@@ -250,3 +250,126 @@ the original run back instead of running the code twice.
    untrusted code. Served inline, an HTML or SVG file could run JavaScript on our
    origin (stored XSS). `application/octet-stream` + `attachment` + `nosniff` +
    a sandboxed CSP prevent rendering.
+
+## Phase 3: Queue + workers + live streaming + rate limits
+
+### Concepts
+
+**Why queues exist.** The API should answer in milliseconds; a run takes seconds.
+A queue decouples the two: the API writes "please run X" and returns, and workers
+pick jobs up at their own pace. If 500 requests arrive at once, they wait in the
+queue instead of crashing the API or starting 500 containers. Workers can be added
+or restarted without the API noticing.
+
+**Redis in one paragraph.** An in-memory data server with typed values: strings
+(`SET k v EX 15` = value with a 15 s expiry), sets (`SADD`, `SCARD`), sorted sets,
+hashes and streams. Every command is atomic, and a Lua script runs as one atomic
+command. We use it for the queue, live output, rate limits and locks, because all
+of those are small, hot and short-lived. Run data stays in Postgres.
+
+**Streams and consumer groups.** A stream is an append-only log; each entry gets an
+id like `1765696000000-0` (milliseconds-sequence). A *consumer group* is a named
+reader shared by many workers: `XREADGROUP ... >` gives each new entry to exactly
+one of them. The group remembers, per entry, who has it and since when: that is
+the **Pending Entries List (PEL)**.
+
+**Ack.** `XACK` removes an entry from the PEL: "done, forget it". We ack only
+*after* the final status is in Postgres. If the worker dies before that, the entry
+stays pending, and `XAUTOCLAIM` (take over entries idle for more than N ms) lets
+another worker find it.
+
+**At-least-once vs exactly-once.** Ack after the work: a crash between "work done"
+and "ack" means the job is delivered again, so it runs **at least once**. Ack
+before the work: a crash means the job is lost, so it runs **at most once**.
+Exactly-once would need the work and the ack to be one atomic step across two
+systems (Docker + Redis), which they are not. So we pick at-least-once and make
+repeats harmless (idempotency).
+
+**How duplicates become harmless.** The worker claims a run with
+`UPDATE runs SET status='running' ... WHERE id=? AND status='queued'`. Only one
+`UPDATE` can see `queued`, so only one worker runs it; the other sees 0 rows and
+just acks. The final write is also conditional
+(`WHERE status='running' AND worker_id=<me>`), so a worker that was wrongly
+presumed dead cannot overwrite the new owner's result.
+
+**Heartbeats.** Every 5 s each worker does `SET saferun:worker:<id> 1 EX 15`. If a
+worker dies, its key expires within 15 s. Recovery asks "does the run's owner still
+have a heartbeat?" before taking a job over. That separates "slow" from "dead".
+
+**Token bucket.** A bucket holds up to N tokens (N = `rate_per_minute`) and refills
+continuously at N/60 per second; each request takes one. Short bursts are allowed
+(a full bucket), but the long-run average cannot exceed the rate. When it is empty,
+the time until the next token is exactly the `Retry-After` value. Compared with a
+fixed window ("max N per calendar minute"), it has no double burst at the edge.
+
+**WebSockets with replay.** A WebSocket is a long-lived two-way connection, so the
+server can push output as it appears. Because the output is stored in a Redis
+stream (not just broadcast), a client that connects late reads from id `0-0` first
+(replay) and then blocks for new entries, so it never misses the beginning.
+
+### Gotchas we hit
+- **redis-py 8 changed the default `socket_timeout` to 5 s.** `XREAD BLOCK 5000`
+  then raised `TimeoutError` exactly when it should have returned "no news", and
+  `wait=true` requests got a 500. Fix: one client factory (`queue/client.py`) with
+  a 15 s socket timeout, no block longer than 5 s, and a unit test that does a full
+  5 s block.
+- **Fresh Postgres volume race.** On first start, the official image runs a
+  temporary server on the Unix socket only, so `pg_isready` (socket) said "healthy"
+  and migrations then failed to connect over TCP. Fix: health check with
+  `pg_isready -h 127.0.0.1`.
+- **Least privilege needs ownership right.** The API now runs as uid 10001 without
+  the socket. Phase 2 had written root-owned files into the blob volume, so the
+  volume was reset, and the image now creates `/data/blobs/runs` owned by 10001
+  (a new named volume copies that ownership).
+- **The Docker socket is `root:root 660` on Docker Desktop.** The worker runs as
+  uid 10001 with `group_add: ["${DOCKER_SOCKET_GID:-0}"]` instead of as root. On
+  Linux, the gid is the `docker` group's (`stat -c %g /var/run/docker.sock`).
+- **"running" is not "executing".** A run becomes `running` when a worker claims it,
+  ~2.5 s before its container exists. The chaos test first failed because it
+  looked for the sandbox too early; it now waits for the container.
+- **`docker kill` counts as a manual stop.** With `restart: unless-stopped`, Docker
+  did not restart the killed worker; the chaos test restarts it in teardown. A
+  real crash (the process dies on its own) does trigger the restart policy.
+
+### Surprises
+- Recovery is slow on purpose. The chaos test killed a worker during a run;
+  another worker reclaimed the job **~122 s** later (min-idle 120 s, scanned every
+  30 s) and the run succeeded on `attempt: 2`. Min-idle must exceed the longest
+  possible run (60 s) plus margin, or a live worker's job could be stolen.
+- 50 concurrent runs (2 workers × 4 slots, every one a cold start) all succeeded
+  but took **163 s** in total on Docker Desktop: far slower than 50 × ~3 s / 8
+  slots would suggest, because concurrent container creates slow each other down.
+  Container lifecycle, not Python, is the bottleneck, which is exactly what the
+  warm pool (Phase 4) attacks.
+- Cancelling "right after submit" usually races with the worker: in our test run
+  the worker had already claimed the job, so the cancel went through the running
+  path (cancel flag, then sandbox destroyed) and still ended `cancelled`.
+
+### Explain it in an interview
+1. **Why separate the API from the workers?** Least privilege (only workers hold
+   the root-equivalent Docker socket; our test checks the running stack), the API
+   stays fast, workers scale and crash independently.
+2. **Walk me through what happens when a worker dies mid-run.** Its message stays
+   in the PEL; its heartbeat key expires within 15 s. After 120 s idle, another
+   worker's `XAUTOCLAIM` takes the message, sees the run is `running` with a dead
+   owner, and, since it is a one-shot run on attempt 1, sets it back to `queued`
+   and runs it again. Attempt 2, or a session run, becomes `error/worker_lost`
+   instead. The orphan container is removed by the reaper (Phase 4).
+3. **Why not exactly-once?** The side effects (a container ran) and the ack live in
+   different systems with no shared transaction. You choose where duplicates or
+   losses may happen; we allow duplicates and make them harmless with conditional
+   updates and idempotency keys.
+4. **Why is the rate limiter a Lua script?** Read-refill-take must be atomic. With
+   separate commands, two API replicas could both read "1 token left" and both
+   take it. Redis runs a script as one command. Our test fires 100 concurrent
+   requests at a 10-token bucket, and exactly 10 pass.
+5. **Why does the queue message carry only the run id?** One source of truth
+   (Postgres), tiny messages, and no code in Redis. The API commits the row
+   *before* `XADD`, so a worker can never get an id that does not exist.
+6. **How do you stop one tenant from hogging the system?** A token bucket for the
+   request rate, plus a per-key set of active runs (queued or running) checked
+   atomically at admission, giving 429 `concurrency_limited`. So a tenant cannot
+   fill the shared queue either.
+7. **Why can't the WebSocket take the key in the URL?** URLs land in access logs,
+   proxy logs and browser history. We accept a header, or a first `auth` message
+   for browsers.

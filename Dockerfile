@@ -23,10 +23,10 @@ COPY mcp_server ./mcp_server
 COPY agent_demo ./agent_demo
 RUN uv sync --frozen --no-dev --extra mcp
 
-# Non-root user for the API. The blob dir is created here so the named volume
-# inherits this ownership the first time it is mounted.
+# Non-root user for the API and worker. The blob dirs are created here so the named
+# volume inherits this ownership the first time it is mounted.
 RUN useradd --uid 10001 --create-home saferun \
-    && mkdir -p /data/blobs && chown -R saferun:saferun /data
+    && mkdir -p /data/blobs/runs && chown -R saferun:saferun /data
 
 USER saferun
 EXPOSE 8000

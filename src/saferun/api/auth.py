@@ -7,7 +7,7 @@ from fastapi import Depends, Header, Request
 
 from saferun.api.auth_cache import KeyInfo
 from saferun.api.errors import ApiError
-from saferun.api.state import get_state
+from saferun.api.state import ApiState, get_state
 from saferun.db import repo
 from saferun.security import hash_api_key, tokens_equal
 
@@ -15,9 +15,8 @@ _UNAUTHORIZED = {"WWW-Authenticate": "Bearer"}
 DEFAULT_ADMIN_TOKEN = "change-me"  # noqa: S105 - the placeholder we refuse to accept
 
 
-async def resolve_api_key(request: Request, raw_key: str) -> KeyInfo | None:
+async def resolve_api_key(state: ApiState, raw_key: str) -> KeyInfo | None:
     """Look up a raw key (cache first, then Postgres)."""
-    state = get_state(request)
     key_hash = hash_api_key(raw_key)
     info = state.auth_cache.get(key_hash)
     if info is not None:
@@ -54,7 +53,7 @@ async def require_api_key(
     raw = parse_bearer(authorization)
     if raw is None:
         raise ApiError(401, "unauthorized", "Missing bearer API key", headers=_UNAUTHORIZED)
-    info = await resolve_api_key(request, raw)
+    info = await resolve_api_key(get_state(request), raw)
     if info is None:
         raise ApiError(401, "unauthorized", "Invalid or revoked API key", headers=_UNAUTHORIZED)
     structlog.contextvars.bind_contextvars(api_key_prefix=info.prefix)

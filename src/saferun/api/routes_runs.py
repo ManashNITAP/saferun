@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import time
 import uuid
@@ -14,6 +13,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from saferun.api import admission
 from saferun.api.auth import ApiKeyDep
 from saferun.api.auth_cache import KeyInfo
 from saferun.api.errors import ApiError
@@ -94,22 +94,17 @@ async def wait_for_run(
 ) -> RunOut:
     """Wait until the run is finished or ``timeout_s`` passes; return its latest state.
 
-    ``state.extras["wait_for_end"]`` (installed in Phase 3) blocks on the run's
-    live-output stream until its ``end`` event; the database stays the source of truth.
+    Blocks on the run's live-output stream (woken by new output and by the final
+    ``end`` event) instead of polling; the database stays the source of truth.
     """
     deadline = time.monotonic() + timeout_s
-    waiter = state.extras.get("wait_for_end")
-    delay = 0.05
+    last_id = "0-0"
     while True:
         out = await _load_owned_run(state, run_id, key)
         remaining = deadline - time.monotonic()
         if out.status in TERMINAL_STATUSES or remaining <= 0:
             return out
-        if waiter is not None:
-            await waiter(run_id, min(remaining, 5.0))
-        else:
-            await asyncio.sleep(min(delay, remaining))
-            delay = min(delay * 2, 0.5)
+        last_id = await admission.wait_for_log_end(state, run_id, min(remaining, 5.0), last_id)
 
 
 def _respond(out: RunOut, *, replayed: bool = False) -> JSONResponse:
@@ -154,6 +149,7 @@ async def create_run(
     state = get_state(request)
     idem = _check_idempotency_key(idempotency_key)
     code_sha = hashlib.sha256(body.code.encode("utf-8")).hexdigest()
+    await admission.check_rate_limit(state, key)
 
     if idem is not None:
         async with state.db() as db:
@@ -161,12 +157,11 @@ async def create_run(
         if existing is not None:
             return await _replay(state, existing, body, key, code_sha)
 
-    checks = state.extras.get("admission_checks")
-    if checks is not None:  # Phase 3+: rate limits, concurrency, sessions
-        await checks(state, key, body)
+    if body.session_id is not None:
+        raise ApiError(404, "session_not_found", "Session not found")
 
     run_id = uuid.uuid4()
-    blob_keys: list[str] = []
+    await admission.acquire_concurrency_slot(state, key, run_id)
     try:
         async with state.db() as db:
             run = Run(
@@ -189,7 +184,6 @@ async def create_run(
             for path, content in body.decoded_files.items():
                 blob_key = new_blob_key(run_id, "in")
                 await state.blobs.put(blob_key, content)
-                blob_keys.append(blob_key)
                 await repo.add_run_file(
                     db,
                     run_id=run_id,
@@ -203,17 +197,17 @@ async def create_run(
     except IntegrityError:
         # Two requests with the same Idempotency-Key raced; the other one won.
         await state.blobs.delete_prefix(f"runs/{run_id}")
-        release = state.extras.get("admission_release")
-        if release is not None:
-            await release(state, key, body, run_id)
+        await admission.release_concurrency_slot(state, key.id, run_id)
         async with state.db() as db:
             existing = await repo.get_run_by_idempotency_key(db, key.id, idem or "")
         if existing is None:
             raise
         return await _replay(state, existing, body, key, code_sha)
+    except BaseException:
+        await admission.release_concurrency_slot(state, key.id, run_id)
+        raise
 
-    dispatch = state.extras["dispatch"]
-    await dispatch(state, run_id, key, body)
+    await admission.enqueue_run(state, run_id, key)
 
     if body.wait:
         out = await wait_for_run(state, run_id, key, body.timeout_s + WAIT_EXTRA_S)
@@ -283,13 +277,9 @@ async def cancel_run(run_id: uuid.UUID, request: Request, key: KeyInfo = ApiKeyD
         cancelled_now = await repo.cancel_queued_run(db, run_id)
         await db.commit()
     if cancelled_now:
-        on_cancelled = state.extras.get("on_cancelled")
-        if on_cancelled is not None:
-            await on_cancelled(state, run_id, key)
+        await admission.cancelled_before_start(state, run_id, key)
         status = "cancelled"
     else:
-        request_cancel = state.extras.get("request_cancel")
-        if request_cancel is not None:
-            await request_cancel(state, run_id)
+        await admission.request_cancel(state, run_id)
         status = "running"
     return JSONResponse(RunAccepted(run_id=run_id, status=status).model_dump(mode="json"), 202)

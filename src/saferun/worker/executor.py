@@ -11,23 +11,28 @@ should not wait for cleanup.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import time
 import uuid
 from dataclasses import dataclass
 
 import structlog
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from saferun.config import Settings
 from saferun.db import repo
 from saferun.db.models import Run
 from saferun.logging import get_logger
+from saferun.queue import keys
+from saferun.queue.lua import Scripts
 from saferun.sandbox import default_spec
 from saferun.sandbox.docker_runtime import DockerRuntime
 from saferun.sandbox.runner import RunOutcome, run_code
 from saferun.sandbox.runtime import SandboxError, SandboxHandle
 from saferun.storage.blobstore import BlobStore, new_blob_key
+from saferun.worker.livelog import LiveLog
 
 log = get_logger(__name__)
 
@@ -41,6 +46,20 @@ class Services:
     runtime: DockerRuntime
     blobs: BlobStore
     worker_id: str
+    redis: Redis
+    scripts: Scripts
+
+
+async def _watch_cancel(svc: Services, run_id: uuid.UUID, cancel: asyncio.Event) -> None:
+    """Poll the cancel flag the API sets for running runs (every 0.5 s)."""
+    while not cancel.is_set():
+        try:
+            if await svc.redis.exists(keys.cancel_flag(run_id)):
+                cancel.set()
+                return
+        except Exception as exc:  # Redis hiccup: keep running, try again
+            log.warning("cancel_poll_failed", error=str(exc))
+        await asyncio.sleep(0.5)
 
 
 async def _load_inputs(svc: Services, run_id: uuid.UUID) -> dict[str, bytes]:
@@ -94,7 +113,11 @@ async def execute_run(svc: Services, run_id: uuid.UUID) -> str | None:
 
     with structlog.contextvars.bound_contextvars(run_id=str(run_id), worker_id=svc.worker_id):
         log.info("run_started", attempt=run.attempt, runtime=svc.runtime.name)
+        livelog = LiveLog(svc.redis, run.id, svc.settings.run_log_ttl_seconds)
+        cancel = asyncio.Event()
+        watcher = asyncio.create_task(_watch_cancel(svc, run.id, cancel))
         handle: SandboxHandle | None = None
+        status, exit_code = "error", None
         try:
             inputs = await _load_inputs(svc, run.id)
             t0 = time.monotonic()
@@ -102,8 +125,15 @@ async def execute_run(svc: Services, run_id: uuid.UUID) -> str | None:
             start_kind = "cold"
             sandbox_start_ms = int((time.monotonic() - t0) * 1000)
             outcome = await run_code(
-                svc.runtime, handle, code=run.code, files=inputs, timeout_s=run.timeout_s
+                svc.runtime,
+                handle,
+                code=run.code,
+                files=inputs,
+                timeout_s=run.timeout_s,
+                on_chunk=livelog.chunk,
+                cancel=cancel,
             )
+            exit_code = outcome.exit_code
             status = await _record(svc, run, outcome, start_kind, sandbox_start_ms)
         except SandboxError as exc:
             log.warning("run_platform_error", reason=exc.reason, error=str(exc))
@@ -112,10 +142,26 @@ async def execute_run(svc: Services, run_id: uuid.UUID) -> str | None:
             log.exception("run_internal_error")
             status = await _record_error(svc, run, "internal_error")
         finally:
+            watcher.cancel()
+            if status != "discarded":
+                await _after_finish(svc, run, livelog, status, exit_code)
+            # Cleanup last: the client already has its result.
             if handle is not None:
                 await svc.runtime.destroy(handle)
         log.info("run_finished", status=status)
         return status
+
+
+async def _after_finish(
+    svc: Services, run: Run, livelog: LiveLog, status: str, exit_code: int | None
+) -> None:
+    """Redis side effects once the database holds the final state."""
+    try:
+        await livelog.end(status, exit_code)  # wakes WebSockets and wait=true callers
+        await svc.scripts.release_slot(run.api_key_id, run.id)
+        await svc.redis.delete(keys.cancel_flag(run.id))
+    except Exception as exc:  # the reaper cleans stale slots if this fails
+        log.warning("after_finish_failed", error=str(exc))
 
 
 async def _record(

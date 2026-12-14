@@ -5,24 +5,24 @@ Run with:  uvicorn saferun.api.app:create_app --factory --host 0.0.0.0 --port 80
 
 from __future__ import annotations
 
-import asyncio
-import socket
-import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from redis.asyncio import Redis
 
 from saferun import __version__
-from saferun.api import routes_admin, routes_ops, routes_runs
-from saferun.api.auth_cache import AuthCache, KeyInfo
+from saferun.api import routes_admin, routes_ops, routes_runs, ws
+from saferun.api.auth_cache import AuthCache
 from saferun.api.errors import install_error_handlers
 from saferun.api.middleware import BodySizeLimitMiddleware
 from saferun.api.state import ApiState
 from saferun.config import Settings, get_settings
 from saferun.db.session import make_engine, make_session_factory
 from saferun.logging import configure_logging, get_logger
-from saferun.schemas.runs import RunCreate
+from saferun.queue import streams
+from saferun.queue.client import make_redis
+from saferun.queue.lua import Scripts
 from saferun.storage.blobstore import LocalBlobStore
 
 log = get_logger(__name__)
@@ -36,32 +36,6 @@ Code runs as `/workspace/main.py`; input files land next to it; **files written 
 """
 
 
-def install_inline_execution(state: ApiState) -> None:
-    """Phase 2 only: execute runs in a background task inside the API process.
-
-    Simple, but the API then needs the Docker socket and shares its CPU and event
-    loop with sandbox management. Phase 3 replaces this with a queue + workers.
-    """
-    from saferun.sandbox.docker_runtime import DockerRuntime
-    from saferun.worker.executor import Services, execute_run
-
-    svc = Services(
-        settings=state.settings,
-        db=state.db,
-        runtime=DockerRuntime(state.settings.runtime),
-        blobs=state.blobs,
-        worker_id=f"api-inline-{socket.gethostname()}",
-    )
-    tasks: set[asyncio.Task[str | None]] = set()
-
-    async def dispatch(_: ApiState, run_id: uuid.UUID, __: KeyInfo, ___: RunCreate) -> None:
-        task = asyncio.create_task(execute_run(svc, run_id))
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
-
-    state.extras["dispatch"] = dispatch
-
-
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the API app. ``settings`` is injectable for tests."""
     settings = settings or get_settings()
@@ -70,19 +44,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = make_engine(settings.database_url)
+        redis: Redis = make_redis(settings.redis_url)
         state = ApiState(
             settings=settings,
             engine=engine,
             db=make_session_factory(engine),
             blobs=LocalBlobStore(settings.blob_dir),
             auth_cache=AuthCache(settings.auth_cache_ttl_seconds),
+            redis=redis,
+            scripts=Scripts(redis),
         )
-        install_inline_execution(state)
+        await streams.ensure_group(redis)
         app.state.saferun = state
+        if settings.admin_token in ("", "change-me"):
+            log.warning("admin_api_disabled", hint="set SAFERUN_ADMIN_TOKEN")
         log.info("api_started", version=__version__)
         try:
             yield
         finally:
+            await redis.aclose()
             await engine.dispose()
 
     app = FastAPI(
@@ -94,6 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_body_bytes)
     install_error_handlers(app)
     app.include_router(routes_runs.router)
+    app.include_router(ws.router)
     app.include_router(routes_admin.router)
     app.include_router(routes_ops.router)
     return app
