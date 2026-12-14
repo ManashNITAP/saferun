@@ -36,5 +36,9 @@ raised to 90 s).
   text always said (before, it included the teardown).
 - If a worker dies with teardowns queued, the containers belong to finished runs,
   and the reaper already removes those (and unused run networks).
+- Under heavy load the queue lags by tens of seconds. The load tests showed the
+  reaper removing those same containers ("run finished") in parallel with the
+  queue, which only added Docker work. The reaper now leaves a finished run's
+  container and network to its live worker for 120 s (`TEARDOWN_GRACE_S`).
 - Up to 8 removed-but-not-yet-gone containers per worker can exist briefly; tests
   that check removal already wait for it.
