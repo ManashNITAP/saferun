@@ -26,7 +26,7 @@ jobs:
           docker compose --profile test build -q tests
       - name: Raw docker diagnostics
         run: |
-          set -x
+          set +e -x
           IMG=saferun/sandbox-python:latest
           box() { docker run -d --runtime=runsc --init --user 65534:65534 --read-only \
             --tmpfs /workspace:rw,nosuid,nodev,size=128m --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
@@ -34,6 +34,7 @@ jobs:
             --memory "$1" --memory-swap "$1" --pids-limit "$2" --network none --name "$3" $IMG sleep infinity; }
           st() { docker inspect "$1" --format '{{json .State}}'; }
           box 256m 64 ro
+          docker exec ro sh -c 'ls /sys/fs/cgroup/memory/ /sys/fs/cgroup/pids/; for f in /sys/fs/cgroup/memory/memory.* /sys/fs/cgroup/pids/pids.*; do echo "$f: $(head -c 200 $f | tr "\n" " ")"; done' 2>&1 | head -60
           docker cp diag/probe.py ro:/tmp/probe.py || true
           docker exec -i ro python - < diag/probe.py; echo "probe exit $?"
           docker rm -f ro
@@ -41,6 +42,7 @@ jobs:
             box $limit 64 mb
             docker exec -i mb timeout -s KILL 30 python - < diag/membomb.py; echo "MEMBOMB exec exit $?"
             st mb; docker exec mb echo alive; echo "MEMBOMB after exit $?"
+            docker exec mb sh -c 'ls /sys/fs/cgroup/memory/; for f in /sys/fs/cgroup/memory/memory.*; do echo "$f: $(head -c 200 $f | tr "\n" " ")"; done' 2>&1 | head -40
             docker logs mb 2>&1 | tail -5
             docker rm -f mb
           done
@@ -53,7 +55,7 @@ jobs:
           sudo dmesg | grep -i -E "oom|killed process" | tail -10 || true
       - name: DNS and IP on an internal network
         run: |
-          set -x
+          set +e -x
           docker network create --internal diagnet
           docker run -d --name peer --network diagnet busybox:1.37 httpd -f -p 8080 -h /
           ip=$(docker inspect peer --format '{{(index .NetworkSettings.Networks "diagnet").IPAddress}}')
@@ -62,6 +64,7 @@ jobs:
           docker run --rm --network diagnet busybox:1.37 sh -c "wget -qO- -T 3 http://peer:8080/ >/dev/null; echo runc-wget-name \$?"
       - name: Through the SafeRun driver (saferun-cli)
         run: |
+          set +e
           for s in membomb forkbomb probe; do
             echo "=== $s"
             docker compose --profile test run --rm --no-deps tests saferun-cli run diag/$s.py --runtime runsc --timeout 10 --memory 128 2>&1 | tail -15

@@ -66,7 +66,8 @@ class Settings(BaseSettings):
 
     @property
     def proxy_url(self) -> str:
-        """URL that sandboxes in allowlist mode use as HTTP(S)_PROXY."""
+        """The proxy by name (for the stack itself). Sandboxes get its IP address on
+        their run network instead (``sandbox/network.py``)."""
         return f"http://{self.proxy_container}:{self.proxy_port}"
 
 

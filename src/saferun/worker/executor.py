@@ -237,7 +237,8 @@ async def _allowlist_sandbox(svc: Services, run: Run) -> _Sandbox:
         await asyncio.sleep(0.5)
     net: str | None = None
     try:
-        net = await svc.networks.create(run.id, svc.worker_id)
+        rn = await svc.networks.create(run.id, svc.worker_id)
+        net = rn.name
         spec = default_spec(
             svc.runtime.name,
             svc.settings.sandbox_image,
@@ -246,7 +247,7 @@ async def _allowlist_sandbox(svc: Services, run: Run) -> _Sandbox:
             pids=run.pids,
             network="allowlist",
             network_name=net,
-            env=proxy_env(svc.settings.proxy_url),
+            env=proxy_env(f"http://{rn.proxy_ip}:{svc.settings.proxy_port}"),
             labels={
                 "saferun.kind": "run",
                 "saferun.worker": svc.worker_id,
