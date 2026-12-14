@@ -1,0 +1,42 @@
+name: saferun
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: saferun
+      POSTGRES_PASSWORD: saferun
+      POSTGRES_DB: saferun
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      # Bound to 127.0.0.1 only: never reachable from other machines (or from sandboxes).
+      - "127.0.0.1:55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U saferun -d saferun"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+
+  redis:
+    image: redis:7-alpine
+    # appendonly: the job queue lives in Redis, so it must survive a Redis restart.
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    ports:
+      - "127.0.0.1:56379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+
+volumes:
+  pgdata:
+  redisdata:
+
+networks:
+  backend:

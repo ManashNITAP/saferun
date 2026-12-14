@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Secrets and local config: never commit real values
+.env
+.env.*
+!.env.example
+
+# Local data and run artifacts
+/data/
+/out/
+*.log
+bench-results/
+locust-results/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
