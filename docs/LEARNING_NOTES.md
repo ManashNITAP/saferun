@@ -169,3 +169,84 @@ network + no mounts + clean environment.
 6. **Why two timeouts?** The inner `timeout` is precise and kills the process
    group; the outer watchdog destroys the sandbox if anything hangs (a stuck
    stream or runtime). Defense in depth.
+
+---
+
+## Phase 2: API + Postgres + auth
+
+### Concepts
+
+**What the HTTP API layer does.** It is the front door: it checks *who* you are
+(auth), whether your request makes sense (validation), records it (database), and
+hands the work to whoever executes it. It should never do the dangerous work itself.
+
+**FastAPI and Pydantic.** You describe the request body as a Python class with
+types and limits (`timeout_s: int = Field(10, ge=1, le=60)`); FastAPI parses the
+JSON into it, rejects anything invalid, and generates the `/docs` page from the
+same class. One definition = validation + documentation.
+
+**async/await.** A request that waits (for a run to finish) should not block a
+whole thread. `await` means "pause me here, serve other requests, come back when
+the answer is ready". One process can then hold thousands of waiting requests.
+
+**Why the Docker SDK runs in a thread.** The Docker SDK is *blocking*: a call
+returns only when Docker answers. Inside an async program that would freeze
+everything, so we run each SDK call on a helper thread (`anyio.to_thread.run_sync`)
+and `await` its result.
+
+**SQL for this schema.** Four tables: `api_keys -> runs -> run_files`, and
+`sessions`. Interesting bits: an ENUM type for run status, a UNIQUE constraint on
+`(api_key_id, idempotency_key)`, and conditional updates
+(`UPDATE runs SET status='running' WHERE id=$1 AND status='queued' RETURNING *`),
+which only one caller can win.
+
+**Migrations.** A migration is a versioned script that changes the schema
+(`alembic upgrade head`). Everyone, including CI and the Docker stack, gets the
+same schema by running the same scripts in order. `alembic check` compares the
+models with the database and reported no drift.
+
+**API key hashing (ADR 0017).** Store `sha256(key)`, not the key. A 256-bit random
+key cannot be guessed, so a fast hash is fine (slow hashes are for human passwords).
+
+**Idempotency.** "Doing it twice has the same effect as doing it once." Clients
+send `Idempotency-Key: <their id>`; if they retry after a network error, they get
+the original run back instead of running the code twice.
+
+### Gotchas we hit
+- structlog: binding a value to a module-level logger at import time freezes the
+  *default* configuration, so the first log line was not JSON. Fix: pass initial
+  values to `get_logger` so the logger stays lazy. Also, `logger=` clashes with
+  structlog's own parameter name; we use `logger_name`.
+- A unit test for the 10 MB input cap first got 413 instead of 400: 12 MB of files
+  is 16 MB after base64, which the 15 MB body limit rejects first. Both limits work;
+  the test now uses 10.2 MB (13.6 MB encoded).
+- PostgreSQL TEXT cannot store NUL bytes (`\x00`); output is sanitised and code
+  containing NUL is rejected at validation.
+- Ruff 0.17 formats Python code blocks *inside Markdown* too; it reformatted
+  `SPEC.md`. We restored it and excluded `*.md` from ruff.
+
+### Surprises
+- A hello-world run through the API took ~3.1 s end to end, of which ~2.5 s was
+  creating the container on Docker Desktop. Execution itself was ~125 ms. This is
+  the number the warm pool (Phase 4) attacks.
+
+### Explain it in an interview
+1. **How do you authenticate agents, and why not JWT?** Random 256-bit API keys,
+   SHA-256 stored, cached 30 s. JWTs are hard to revoke early and add nothing for
+   service-to-service keys.
+2. **How does idempotency work under a race?** Two requests with the same key both
+   try to insert; the UNIQUE constraint lets one win; the loser catches
+   `IntegrityError` and returns the winner's run. Different code with a reused key
+   gets 409.
+3. **Why return 404 for another tenant's run instead of 403?** 403 would confirm the
+   run exists. 404 leaks nothing.
+4. **How do you stop someone uploading 5 GB?** ASGI middleware rejects bodies over
+   15 MB using `Content-Length` and by counting streamed bytes, before parsing.
+5. **Why is running the code inside the API process (this phase) a bad idea?** The
+   API would need the Docker socket (root-equivalent) and would share CPU and its
+   event loop with sandbox management; a slow Docker call or a bug affects every
+   client. Phase 3 moves execution to separate worker processes.
+6. **Why are output files served as attachments with `nosniff`?** They come from
+   untrusted code. Served inline, an HTML or SVG file could run JavaScript on our
+   origin (stored XSS). `application/octet-stream` + `attachment` + `nosniff` +
+   a sandboxed CSP prevent rendering.

@@ -43,8 +43,13 @@ def configure_logging(level: str = "INFO", json: bool = True) -> None:
 
 
 def get_logger(name: str | None = None) -> structlog.typing.FilteringBoundLogger:
-    """Return a structlog logger (``name`` is recorded as ``logger``)."""
-    logger: structlog.typing.FilteringBoundLogger = structlog.get_logger(name)
-    if name:
-        logger = logger.bind(logger=name)
+    """Return a structlog logger (``name`` is recorded as ``logger_name``).
+
+    Passing the name as an initial value keeps the logger *lazy*: it picks up the
+    configuration at first use, so module-level loggers created at import time
+    still log JSON once ``configure_logging`` has run.
+    """
+    logger: structlog.typing.FilteringBoundLogger = (
+        structlog.get_logger(logger_name=name) if name else structlog.get_logger()
+    )
     return logger

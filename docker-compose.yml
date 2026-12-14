@@ -34,6 +34,51 @@ services:
       retries: 20
     networks: [backend]
 
+  # One-shot: apply database migrations, then exit. api/worker wait for it.
+  migrate:
+    build: { context: ., target: base }
+    image: saferun-app:latest
+    command: ["alembic", "upgrade", "head"]
+    environment: &app-env
+      SAFERUN_DATABASE_URL: postgresql+asyncpg://saferun:saferun@postgres:5432/saferun
+      SAFERUN_REDIS_URL: redis://redis:6379/0
+      SAFERUN_ADMIN_TOKEN: ${SAFERUN_ADMIN_TOKEN:-change-me}
+      SAFERUN_RUNTIME: ${SAFERUN_RUNTIME:-runc}
+      SAFERUN_SANDBOX_IMAGE: ${SAFERUN_SANDBOX_IMAGE:-saferun/sandbox-python:latest}
+      SAFERUN_WORKER_CONCURRENCY: ${SAFERUN_WORKER_CONCURRENCY:-4}
+      SAFERUN_POOL_TARGET_SIZE: ${SAFERUN_POOL_TARGET_SIZE:-4}
+      SAFERUN_POOL_MAX_IDLE_SECONDS: ${SAFERUN_POOL_MAX_IDLE_SECONDS:-600}
+      SAFERUN_ALLOWLIST_MAX_CONCURRENT: ${SAFERUN_ALLOWLIST_MAX_CONCURRENT:-4}
+      SAFERUN_EGRESS_ALLOWLIST: ${SAFERUN_EGRESS_ALLOWLIST:-pypi.org,files.pythonhosted.org}
+      SAFERUN_RUN_LOG_TTL_SECONDS: ${SAFERUN_RUN_LOG_TTL_SECONDS:-3600}
+      SAFERUN_LOG_LEVEL: ${SAFERUN_LOG_LEVEL:-INFO}
+      SAFERUN_BLOB_DIR: /data/blobs
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [backend]
+
+  api:
+    image: saferun-app:latest
+    command: ["uvicorn", "saferun.api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    environment: *app-env
+    # PHASE 2 ONLY: the API executes runs itself, so it needs the Docker socket.
+    # Phase 3 moves execution to workers and removes this mount (least privilege).
+    user: root
+    volumes:
+      - blobs:/data/blobs
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+
   # Test runner: a Linux container with the Docker socket (ADR 0027). Source code is
   # bind-mounted so tests can change without rebuilding. Never used in production.
   tests:
@@ -55,6 +100,7 @@ services:
 volumes:
   pgdata:
   redisdata:
+  blobs:
 
 networks:
   backend:
