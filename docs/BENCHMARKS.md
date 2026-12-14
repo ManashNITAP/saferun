@@ -86,20 +86,63 @@ on the same day.
 ## runc vs gVisor (runsc)
 
 The comparison SPEC 9.6 asks for (cold start, CPU-bound and syscall-heavy, runc vs
-runsc) **could not be measured on this machine**: Docker Desktop does not support
-adding the `runsc` runtime (ADR 0033). The script, the stack and the tests support
-`SAFERUN_RUNTIME=runsc`; on a Linux host follow [`SETUP.md`](SETUP.md) section 3,
-then run the same command. The CI workflow benchmarks runsc and runc on the same
-GitHub runner (results are uploaded as a build artifact); see the section below.
+runsc) **could not be measured on the laptop**: Docker Desktop does not support
+adding the `runsc` runtime (ADR 0033). It was measured on a GitHub Actions runner
+instead, where the CI workflow installs gVisor and benchmarks both runtimes on the
+same machine, one after the other. To reproduce it on your own Linux host, follow
+[`SETUP.md`](SETUP.md) section 3, then run the same command.
 
-What to expect, and why: gVisor intercepts every system call and handles it in its
-user-space kernel (the Sentry). The CPU-bound case makes few system calls and
-should change little. The 5,000-file case makes tens of thousands and is where the
-overhead should show. Container start is also expected to be slower (the Sentry
-starts per sandbox). These are expectations from how gVisor works, not
-measurements.
+What we expected, before measuring: gVisor intercepts every system call and handles
+it in its user-space kernel (the Sentry). The CPU-bound case makes few system calls
+and should change little. The 5,000-file case makes tens of thousands and is where
+the overhead should show. Container start should also be slower (the Sentry starts
+per sandbox).
 
-<!-- CI_RESULTS -->
+### Results on a GitHub runner (CI)
+
+From [`benchmarks/ci/`](benchmarks/ci/) (the `bench-ci-runsc` artifact of CI run
+[49317260686](https://github.com/ManashNITAP/saferun/actions/runs/49317260686),
+job "stack tests (runsc)": the stack ran on runsc, then was restarted on runc on the
+same runner). Printed by `python scripts/bench.py --report docs/benchmarks/ci`. No
+warm iteration fell back to a cold start in either run, so every row has n=30.
+
+| case | runc p50 | runc p95 | runsc p50 | runsc p95 |
+|---|---|---|---|---|
+| sandbox start, warm (pool) | 2 ms | 3 ms | 2 ms | 4 ms |
+| sandbox start, cold | 93 ms | 102 ms | 98 ms | 111 ms |
+| end to end `POST /v1/runs?wait=true`, hello world, warm | 174 ms | 193 ms | 177 ms | 206 ms |
+| CPU-bound: prime sieve (exec) | 157 ms | 191 ms | 199 ms | 237 ms |
+| syscall-heavy: 5,000 files (exec) | 458 ms | 486 ms | 1,764 ms | 1,818 ms |
+
+runc: n=30 per case, measured 2026-12-14T15:15:04Z, AMD EPYC 9V74 80-Core Processor, 4 CPUs / 15.6 GiB visible to Docker, Ubuntu 24.04.5 LTS, kernel 7.0.0-1020-azure, Docker 28.0.4; GitHub Actions ubuntu-24.04 runner
+
+runsc: n=30 per case, measured 2026-12-14T15:13:37Z, AMD EPYC 9V74 80-Core Processor, 4 CPUs / 15.6 GiB visible to Docker, Ubuntu 24.04.5 LTS, kernel 7.0.0-1020-azure, Docker 28.0.4; GitHub Actions ubuntu-24.04 runner
+
+Reading it (p50, runsc vs runc):
+
+- **Syscall-heavy: 1,764 ms vs 458 ms, about 3.9 times slower.** This is where
+  gVisor's cost is: every file operation is handled by the Sentry instead of the
+  host kernel.
+- **CPU-bound: 199 ms vs 157 ms, about 27% slower.** More than "little". We did not
+  investigate why; one likely contributor is that the sieve allocates large lists,
+  and memory faults are also handled by the Sentry. Treat that as a hypothesis.
+- **Cold start: 98 ms vs 93 ms.** Much closer than we expected. On this runner both
+  are fast, so container creation is not the bottleneck it is on Docker Desktop
+  (4,204 ms there, same code).
+- **Warm start and warm end to end: no visible difference** (2 ms, 174 vs 177 ms).
+  A warm run executes very little code, and the pool hides the start.
+- **A repeat run agrees.** CI run
+  [49319758863](https://github.com/ManashNITAP/saferun/actions/runs/49319758863)
+  (the final code, a fresh runner; files in
+  [`benchmarks/ci/repeat-49319758863/`](benchmarks/ci/repeat-49319758863/)) gave,
+  p50 runc vs runsc: 5,000 files 451 vs 1,765 ms (about 3.9x), CPU-bound 154 vs
+  201 ms (about 31%), cold start 88 vs 90 ms, warm end to end 161 vs 169 ms. Its p95
+  values are noisier (runsc cold start p95 199 ms, end to end p95 354 ms), which is
+  normal for a shared cloud VM.
+- **Limits of this measurement:** two runs per runtime, each on one shared cloud VM
+  with 4 CPUs. It shows the size of the effects, not a precise ratio for your
+  hardware. The runc rows here and in the laptop table above come from very
+  different machines and must not be compared with each other.
 
 ## Load tests (Locust, SPEC 9.4)
 

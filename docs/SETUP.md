@@ -81,8 +81,11 @@ Ubuntu and follow the README quickstart with `SAFERUN_RUNTIME=runsc` in `.env`.
 
 If gVisor does not work under WSL2 on your machine, a small Ubuntu VM (2 vCPU,
 4 GB RAM) works. Use the "Install Docker Engine" and "Install gVisor" blocks above.
-The GitHub Actions workflow in `.github/workflows/ci.yml` also runs the attack suite
-on gVisor on GitHub's Ubuntu runners.
+The GitHub Actions workflow in `.github/workflows/ci.yml` also runs the integration,
+attack and chaos suites on gVisor on GitHub's Ubuntu runners, then benchmarks runsc
+against runc on the same runner. gVisor behaves differently from runc in a few
+visible ways (no DNS inside the sandbox, an out-of-memory run stops the whole
+sandbox); see ADR 0037.
 
 ## 5. Requirements worth knowing
 

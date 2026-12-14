@@ -640,8 +640,12 @@ the benchmark has both a CPU case and a syscall case.
 - **Measure what you claim.** "Sandbox start" is the worker's own timing of getting
   a ready container; "end to end" is the client's wall clock around
   `POST /v1/runs?wait=true`. They answer different questions.
-- **Never fill a gap with a guess.** runsc could not run here, so its column says
-  "not measured" until a real run exists.
+- **Never fill a gap with a guess.** runsc could not run here, so its column said
+  "not measured" until a real run existed. The CI job on a GitHub runner later
+  produced one (docs/BENCHMARKS.md, "Results on a GitHub runner"), and two of our
+  expectations turned out wrong: CPU-bound code was 27% slower, not "about the
+  same", and cold start was only 5 ms slower. Writing the expectation down first
+  is what made the surprise visible.
 
 **Why gVisor could not run here.** Docker Desktop's engine lives in a VM that Docker
 manages; adding a runtime means changing that VM, which is unsupported. On Ubuntu
@@ -673,7 +677,8 @@ manages; adding a runtime means changing that VM, which is unsupported. On Ubunt
    system calls go to a user-space kernel (the Sentry) first.
 2. **Which workloads slow down under gVisor and why?** Syscall-heavy ones (many
    small files, many network calls, process creation): each call is intercepted and
-   emulated. CPU-bound code barely changes.
+   emulated. Measured on a GitHub runner: 5,000 small files took 1,764 ms vs 458 ms
+   on runc (about 3.9x); a CPU-bound sieve 199 ms vs 157 ms (27%).
 3. **Why not use gVisor for everything?** Cost (slower starts and syscalls), some
    compatibility gaps, and it needs a host where you control the Docker daemon.
    The design makes it one setting (`SAFERUN_RUNTIME=runsc`) so the choice is
@@ -893,6 +898,18 @@ still own it (compare-and-delete).
   The fresh-clone quickstart test used a temporary `COMPOSE_PROJECT_NAME` to get
   empty volumes: setup, migrations from zero, the first run (`42`) and the chart
   example all worked; then `down -v` removed only that project's volumes.
+- **gVisor is Linux, but not exactly.** The first CI run on `runsc` failed 12
+  tests that pass on runc. A diagnostic job on the runner (one probe per sandbox)
+  showed why: Docker's embedded DNS (`127.0.0.11`) is unreachable inside gVisor, so
+  allowlist sandboxes could not find the proxy by name; a memory or fork bomb kills
+  the whole sandbox (the memory limit also covers gVisor's own kernel), so
+  `docker exec` came back with 128 and no output; writes to the read-only root fail
+  with "Permission denied" instead of "Read-only file system"; and the cgroup files
+  are a v1 view. Fixes (ADR 0037): give sandboxes the proxy's IP; when the exec is
+  lost, ask Docker whether the container stopped and why (`OOMKilled`); make tests
+  check the property (root mounted `ro`, limit enforced) rather than one runtime's
+  error text. Lesson: measure on the real runtime before changing code, and never
+  "fix" a test by skipping it on the runtime where it fails.
 - **`docker events` forgets.** The engine keeps only recent events, so counting
   container creations for a window an hour ago was impossible from Docker itself.
   Prometheus counters (pool hits, cold starts, pool size) answered the question.
@@ -916,3 +933,9 @@ still own it (compare-and-delete).
 5. **What does CI prove that your laptop does not?** A fresh Ubuntu VM with Docker
    Engine builds everything from the repo and runs the full stack suites, on runc and
    on gVisor, so missing setup steps and Docker Desktop-only assumptions show up.
+6. **Your tests pass on runc but 12 fail on gVisor. What do you do?** Do not skip
+   them. Find out what gVisor really does (we ran one small probe per sandbox on the
+   CI runner), then decide case by case: a real gap in our code (the proxy name
+   needs DNS; a stopped sandbox was reported as our error) gets a code fix; a test
+   that checked one runtime's wording ("Read-only file system") is rewritten to
+   check the property (the root is mounted read-only and the write fails).

@@ -28,4 +28,7 @@ a fresh sandbox, read first for sessions). Results:
 
 ## Consequences
 - One extra short exec, only for runs that died with SIGKILL.
-- Under gVisor the file may be missing or different; the heuristic still works.
+- Under gVisor the file is missing (it shows a cgroup v1 view without an OOM
+  counter), and an OOM stops the whole sandbox rather than one process. The runner
+  then reads Docker's `OOMKilled` flag for the stopped container (ADR 0037), so
+  the run is still reported as `oom_killed`, not as a guess.

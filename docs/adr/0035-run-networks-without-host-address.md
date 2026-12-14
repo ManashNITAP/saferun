@@ -24,8 +24,9 @@ Every run network is created with `internal=True` and
 `options={"com.docker.network.bridge.inhibit_ipv4": "true"}`
 (`sandbox/network.py`). Probe result with it: the only reachable address on the
 subnet is the proxy; the former gateway address no longer exists. Resolving the
-proxy by name still works (Docker's embedded DNS lives inside each container's
-namespace, not on the bridge).
+proxy by name still works on runc (Docker's embedded DNS lives inside each
+container's namespace, not on the bridge). Sandboxes are given the proxy's IP
+anyway, because the embedded DNS is unreachable under gVisor (ADR 0037).
 
 ## Consequences
 - Attack 16 (`tests/attacks/test_attacks.py`) scans the gateway and the `.1` of

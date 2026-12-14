@@ -56,9 +56,9 @@ attack for real against the local stack and checks the outcome.
 | Not root | `user=65534:65534` (nobody) | 7, 18 |
 | No privileges can be gained | `cap_drop=[ALL]`, `no-new-privileges`, Docker's default seccomp profile | 18 |
 | Read-only system files | `read_only=True`; writable only `/workspace` (tmpfs 128 MB, `nosuid,nodev`) and `/tmp` (64 MB, `noexec`) | 7 |
-| Memory | `mem_limit` = `memswap_limit` (no swap); OOM detected from cgroup `memory.events` (ADR 0028) | 2 |
+| Memory | `mem_limit` = `memswap_limit` (no swap); OOM detected from cgroup `memory.events` on runc (ADR 0028) and from Docker's `OOMKilled` under gVisor, where an OOM stops the whole sandbox (ADR 0037) | 2 |
 | CPU | `nano_cpus` (default 0.5 CPU, max 2) | 3 |
-| Processes | `pids_limit` (default 64, max 256) | 1 |
+| Processes | `pids_limit` (default 64, max 256); under gVisor a fork bomb stops the whole sandbox (ADR 0037) | 1 |
 | Disk and files | tmpfs sizes, `fsize` ulimit 50 MB, `nofile` ulimit, no core dumps | 6 |
 | Time | `timeout -s KILL` inside the sandbox **and** a watchdog in the worker that kills the container (ADR 0013) | 4 |
 | Output | stdout + stderr capped at 1 MiB in total; output files capped at 20 files / 20 MiB | 5 |
@@ -110,8 +110,10 @@ attack for real against the local stack and checks the outcome.
   `runc` container. gVisor (`runsc`) puts a user-space kernel in between and is
   supported (`SAFERUN_RUNTIME=runsc`), but on the Windows + Docker Desktop machine
   this project was built on, it could not be installed (ADR 0033). The CI workflow
-  runs the stack suites on `runsc` on GitHub's Ubuntu runners. Firecracker microVMs
-  would be stronger still (future work).
+  runs the stack suites on `runsc` on GitHub's Ubuntu runners, where the whole
+  attack suite passes (ADR 0037 lists how gVisor behaves differently). The price
+  is speed on system-call-heavy work (about 3.9x slower for many small files,
+  docs/BENCHMARKS.md). Firecracker microVMs would be stronger still (future work).
 - **The worker holds the Docker socket**, which is equivalent to root on the host.
   The worker is trusted, never executes user code, and runs as a non-root user with
   only the socket's group. Anyone who compromises the worker owns the host. Rootless

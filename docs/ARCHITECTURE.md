@@ -83,7 +83,9 @@ Details that matter:
 - **Status** comes from the exit code, the watchdog, and the cgroup's
   `memory.events` (`oom_kill` count before vs after, ADR 0028): `succeeded`,
   `failed` (non-zero exit), `timed_out`, `killed` (OOM), `error` (our fault),
-  `cancelled`.
+  `cancelled`. Under gVisor an OOM or a fork bomb stops the whole sandbox; the
+  runner then reads the container's state from Docker and reports `killed` with
+  `oom_killed` or `sandbox_died` (ADR 0037).
 - **The slot is released before the final write**, so a client that sees the result
   can immediately submit the next run without a spurious 429 (ADR 0034).
 - **Teardown is off the critical path** (ADR 0036): removing a container takes

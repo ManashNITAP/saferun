@@ -36,5 +36,8 @@ Option 2 (the user chose "build all, verify on runc").
 - Isolation on this machine is container isolation (namespaces, cgroups, seccomp,
   dropped capabilities, read-only root, no network): strong against the attack
   suite, but a kernel bug is shared with the host. The threat model says so.
-- The gVisor claims in this repo are limited to "the code supports it, and the CI
-  job runs it" until someone runs the suite on a gVisor host.
+- The gVisor claims in this repo are limited to what the CI job shows on GitHub's
+  runners: the integration, attack and chaos suites pass on `runsc` (87 tests, runs
+  49317260686 and 49319758863, after the fixes in ADR 0037), and the runc vs runsc
+  benchmark in `docs/BENCHMARKS.md`. Nobody has run SafeRun on a gVisor production
+  host.

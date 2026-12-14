@@ -20,7 +20,8 @@ spam, exfiltration, attacks on cloud metadata or internal services).
   loopback (attack 11 asserts the interface list is `['lo']`).
 - `network: "allowlist"`: for each run the worker creates `saferun-run-<id>`
   (`internal=True`, no host address, ADR 0035), connects the proxy to it, and
-  creates the sandbox on it with `HTTP(S)_PROXY=http://saferun-proxy:3128`, empty
+  creates the sandbox on it with `HTTP(S)_PROXY=http://<proxy IP on that
+  network>:3128` (an IP, because DNS does not work inside gVisor, ADR 0037), empty
   `NO_PROXY` and `PYTHONPATH=/workspace/.deps`. Afterwards (also in `finally`, and
   by the reaper as a backstop) the sandbox is destroyed, the proxy disconnected and
   the network removed.

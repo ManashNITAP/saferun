@@ -76,7 +76,8 @@ From Python, MCP clients and agents: [`src/saferun/client.py`](src/saferun/clien
 ## Results
 
 Measured on a Windows 11 laptop (Ryzen 7 5800H, Docker Desktop on WSL2), runc,
-2 workers. Method, raw data and caveats: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+2 workers, except the last two rows, which come from CI on a GitHub Ubuntu runner.
+Method, raw data and caveats: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
 | What | Result |
 |---|---|
@@ -88,7 +89,8 @@ Measured on a Windows 11 laptop (Ryzen 7 5800H, Docker Desktop on WSL2), runc,
 | Attack suite: 23 scenarios, 31 test cases | all pass on runc |
 | Prompt-injection demo ([`docs/DEMO.md`](docs/DEMO.md)) | blocked: no secrets in the sandbox, no network |
 | Leak check after 1,046 runs (integration, attack and chaos suites, then a 48-minute saturation soak) | 0 leaked containers, 0 leaked networks |
-| runc vs gVisor (runsc) | not measured on this machine: Docker Desktop cannot add runsc ([ADR 0033](docs/adr/0033-gvisor-not-on-docker-desktop.md)) |
+| Integration, attack and chaos suites on gVisor (`runsc`), CI | 87 passed, after fixing the ways gVisor differs from runc ([ADR 0037](docs/adr/0037-gvisor-runtime-differences.md)) |
+| runc vs gVisor, same CI runner (p50) | 5,000 small files 458 ms vs 1,764 ms (about 3.9x); CPU-bound 157 vs 199 ms; cold start 93 vs 98 ms. Not measurable on the laptop: Docker Desktop cannot add runsc ([ADR 0033](docs/adr/0033-gvisor-not-on-docker-desktop.md)) |
 
 ![Grafana dashboard under load](docs/images/grafana-dashboard.png)
 
@@ -114,9 +116,11 @@ races, and more). Full analysis: [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md).
 ## Known limitations
 
 - Under `runc`, sandboxes share the host kernel; a kernel exploit could escape.
-  gVisor (`runsc`) is supported but could not be installed on the Docker Desktop
-  machine this was built on ([ADR 0033](docs/adr/0033-gvisor-not-on-docker-desktop.md));
-  CI runs the stack suites on `runsc`.
+  gVisor (`runsc`) closes most of that gap and the full test suite passes on it in
+  CI, but it could not be installed on the Docker Desktop machine this was built on
+  ([ADR 0033](docs/adr/0033-gvisor-not-on-docker-desktop.md)). Under gVisor an
+  out-of-memory or fork-bomb run stops the whole sandbox, which also ends a session
+  ([ADR 0037](docs/adr/0037-gvisor-runtime-differences.md)).
 - Workers hold the Docker socket, which is root-equivalent on the host.
 - Single host; no TLS in compose (put a reverse proxy in front); `/metrics` has no
   auth. Do not expose SafeRun to the internet as is.

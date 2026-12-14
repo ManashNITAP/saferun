@@ -1,0 +1,403 @@
+{
+  "machine": {
+    "python": "3.12.16",
+    "measured_at": "2026-12-14T15:15:04Z",
+    "cpu_model": "AMD EPYC 9V74 80-Core Processor",
+    "docker_version": "28.0.4",
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "7.0.0-1020-azure",
+    "cpus": 4,
+    "memory_gib": 15.6,
+    "cgroup": "2",
+    "runtimes": [
+      "io.containerd.runc.v2",
+      "runc",
+      "runsc"
+    ]
+  },
+  "host_note": "GitHub Actions ubuntu-24.04 runner",
+  "e2e_hello_warm": {
+    "n": 30,
+    "p50": 174.0,
+    "p95": 193.1,
+    "mean": 170.9,
+    "min": 144.0,
+    "max": 201.7,
+    "samples": [
+      201.7,
+      169.5,
+      193.1,
+      175.4,
+      150.9,
+      181.6,
+      174.1,
+      178.3,
+      161.1,
+      174.3,
+      184.8,
+      175.6,
+      181.1,
+      183.1,
+      148.5,
+      155.5,
+      162.0,
+      170.4,
+      149.0,
+      174.0,
+      173.6,
+      171.9,
+      174.7,
+      149.8,
+      165.7,
+      175.0,
+      177.1,
+      144.0,
+      184.6,
+      166.1
+    ]
+  },
+  "e2e_hello_warm_server_phases_ms": [
+    {
+      "queue_wait": 7,
+      "sandbox_start": 2,
+      "exec": 82,
+      "total": 193
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 50,
+      "total": 162
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 1,
+      "exec": 82,
+      "total": 186
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 48,
+      "total": 168
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 52,
+      "total": 144
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 82,
+      "total": 174
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 3,
+      "exec": 46,
+      "total": 167
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 55,
+      "total": 171
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 3,
+      "exec": 47,
+      "total": 153
+    },
+    {
+      "queue_wait": 3,
+      "sandbox_start": 2,
+      "exec": 45,
+      "total": 167
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 51,
+      "total": 177
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 76,
+      "total": 169
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 3,
+      "exec": 79,
+      "total": 174
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 49,
+      "total": 176
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 51,
+      "total": 141
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 60,
+      "total": 148
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 63,
+      "total": 154
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 3,
+      "exec": 46,
+      "total": 163
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 48,
+      "total": 142
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 46,
+      "total": 167
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 46,
+      "total": 166
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 72,
+      "total": 165
+    },
+    {
+      "queue_wait": 5,
+      "sandbox_start": 3,
+      "exec": 74,
+      "total": 167
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 48,
+      "total": 142
+    },
+    {
+      "queue_wait": 5,
+      "sandbox_start": 2,
+      "exec": 57,
+      "total": 157
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 46,
+      "total": 167
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 79,
+      "total": 170
+    },
+    {
+      "queue_wait": 3,
+      "sandbox_start": 2,
+      "exec": 48,
+      "total": 137
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 78,
+      "total": 177
+    },
+    {
+      "queue_wait": 4,
+      "sandbox_start": 2,
+      "exec": 48,
+      "total": 159
+    }
+  ],
+  "start_warm": {
+    "n": 30,
+    "p50": 2.0,
+    "p95": 3.0,
+    "mean": 2.1,
+    "min": 1.0,
+    "max": 3.0,
+    "samples": [
+      2.0,
+      2.0,
+      1.0,
+      2.0,
+      2.0,
+      2.0,
+      3.0,
+      2.0,
+      3.0,
+      2.0,
+      2.0,
+      2.0,
+      3.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      3.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      3.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0
+    ]
+  },
+  "warm_cold_fallbacks": 0,
+  "start_cold": {
+    "n": 30,
+    "p50": 93.0,
+    "p95": 102.0,
+    "mean": 94.0,
+    "min": 88.0,
+    "max": 103.0,
+    "samples": [
+      103.0,
+      91.0,
+      93.0,
+      93.0,
+      95.0,
+      102.0,
+      91.0,
+      94.0,
+      96.0,
+      99.0,
+      94.0,
+      91.0,
+      92.0,
+      102.0,
+      90.0,
+      95.0,
+      91.0,
+      102.0,
+      93.0,
+      92.0,
+      88.0,
+      89.0,
+      94.0,
+      92.0,
+      89.0,
+      93.0,
+      99.0,
+      94.0,
+      90.0,
+      92.0
+    ]
+  },
+  "cpu_sieve": {
+    "n": 30,
+    "p50": 157.0,
+    "p95": 191.0,
+    "mean": 163.2,
+    "min": 136.0,
+    "max": 193.0,
+    "samples": [
+      144.0,
+      184.0,
+      184.0,
+      146.0,
+      193.0,
+      136.0,
+      163.0,
+      183.0,
+      152.0,
+      165.0,
+      157.0,
+      157.0,
+      146.0,
+      165.0,
+      155.0,
+      152.0,
+      161.0,
+      187.0,
+      147.0,
+      155.0,
+      151.0,
+      150.0,
+      185.0,
+      164.0,
+      183.0,
+      186.0,
+      191.0,
+      165.0,
+      153.0,
+      137.0
+    ]
+  },
+  "syscall_files": {
+    "n": 30,
+    "p50": 458.0,
+    "p95": 486.0,
+    "mean": 458.7,
+    "min": 437.0,
+    "max": 488.0,
+    "samples": [
+      441.0,
+      465.0,
+      455.0,
+      486.0,
+      475.0,
+      437.0,
+      440.0,
+      439.0,
+      457.0,
+      442.0,
+      458.0,
+      458.0,
+      488.0,
+      461.0,
+      458.0,
+      461.0,
+      462.0,
+      440.0,
+      446.0,
+      453.0,
+      451.0,
+      445.0,
+      473.0,
+      466.0,
+      464.0,
+      480.0,
+      462.0,
+      461.0,
+      476.0,
+      460.0
+    ]
+  },
+  "runtime": "runc"
+}
