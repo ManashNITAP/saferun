@@ -1,0 +1,18 @@
+# Prometheus scrapes the API and every worker replica (SPEC 8.15, ADR 0023).
+global:
+  scrape_interval: 5s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: saferun-api
+    static_configs:
+      - targets: ["api:8000"]
+
+  # Workers are scaled with `deploy.replicas`; Docker's DNS returns one A record
+  # per replica for the service name, so dns_sd finds them all without listing them.
+  - job_name: saferun-worker
+    dns_sd_configs:
+      - names: ["worker"]
+        type: A
+        port: 9101
+        refresh_interval: 15s

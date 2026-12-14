@@ -24,6 +24,7 @@ from saferun.api.state import ApiState, get_state
 from saferun.db import repo
 from saferun.db.models import SandboxSession
 from saferun.logging import get_logger
+from saferun.metrics import RATE_LIMITED
 from saferun.queue import streams
 from saferun.schemas.sessions import SessionCreate, SessionOut
 
@@ -82,6 +83,7 @@ async def create_session(
             max_open=key.max_concurrent,
         )
         if s is None:
+            RATE_LIMITED.labels(reason="sessions").inc()
             raise ApiError(
                 429,
                 "session_limited",

@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass
 
 from fastapi import Request
 from redis.asyncio import Redis
@@ -25,7 +24,6 @@ class ApiState:
     auth_cache: AuthCache
     redis: Redis
     scripts: Scripts
-    extras: dict[str, Any] = field(default_factory=dict)
 
 
 def get_state(request: Request) -> ApiState:

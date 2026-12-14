@@ -15,6 +15,7 @@ from saferun.api.errors import ApiError
 from saferun.api.state import ApiState
 from saferun.db import repo
 from saferun.logging import get_logger
+from saferun.metrics import RATE_LIMITED
 from saferun.queue import keys, streams
 from saferun.queue.client import MAX_BLOCK_MS
 from saferun.worker.livelog import publish_end
@@ -26,9 +27,7 @@ async def check_rate_limit(state: ApiState, key: KeyInfo) -> None:
     """Token bucket per API key; 429 with ``Retry-After`` when empty."""
     allowed, retry_ms = await state.scripts.take_token(key.id, key.rate_per_minute)
     if not allowed:
-        on_limited = state.extras.get("on_rate_limited")
-        if on_limited is not None:
-            on_limited()
+        RATE_LIMITED.labels(reason="rate").inc()
         retry_s = max(1, math.ceil(retry_ms / 1000))
         raise ApiError(
             429,
@@ -42,9 +41,7 @@ async def check_rate_limit(state: ApiState, key: KeyInfo) -> None:
 async def acquire_concurrency_slot(state: ApiState, key: KeyInfo, run_id: uuid.UUID) -> None:
     """Each key may have at most ``max_concurrent`` runs queued or running."""
     if not await state.scripts.acquire_slot(key.id, key.max_concurrent, run_id):
-        on_limited = state.extras.get("on_rate_limited")
-        if on_limited is not None:
-            on_limited()
+        RATE_LIMITED.labels(reason="concurrency").inc()
         raise ApiError(
             429,
             "concurrency_limited",

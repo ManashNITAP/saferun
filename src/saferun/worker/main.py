@@ -28,6 +28,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 
+from prometheus_client import start_http_server
 from redis.asyncio import Redis
 
 from saferun.config import Settings, get_settings
@@ -285,11 +286,28 @@ def build_services(settings: Settings, worker_id: str) -> tuple[Services, Any]:
     return svc, engine
 
 
+def start_metrics_server(port: int) -> Callable[[], None]:
+    """Serve this worker's Prometheus registry on ``port`` (0 turns it off).
+
+    prometheus-client runs a small HTTP server in a daemon thread, so it keeps
+    answering even while the event loop is busy. The port is only reachable on the
+    compose ``backend`` network (it is not published to the host); Prometheus finds
+    every replica through Docker's DNS (deploy/prometheus.yml).
+    """
+    if port <= 0:
+        return lambda: None
+    # 0.0.0.0 inside the container: only the compose network can reach it.
+    server, _thread = start_http_server(port, addr="0.0.0.0")
+    log.info("metrics_server_started", port=port)
+    return server.shutdown
+
+
 async def amain() -> None:
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_json)
     worker_id = make_worker_id()
     svc, engine = build_services(settings, worker_id)
+    stop_metrics = start_metrics_server(settings.worker_metrics_port)
     worker = Worker(settings, svc)
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -300,6 +318,7 @@ async def amain() -> None:
     try:
         await worker.run()
     finally:
+        stop_metrics()
         await svc.redis.aclose()
         await engine.dispose()
 

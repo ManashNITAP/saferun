@@ -49,7 +49,7 @@ OUTPUT_TRUNCATED = Counter("saferun_output_truncated_total", "Runs whose output 
 RATE_LIMITED = Counter(
     "saferun_rate_limited_total",
     "Requests rejected with 429.",
-    ["reason"],  # rate | concurrency
+    ["reason"],  # rate | concurrency | sessions
 )
 REAPER_CLEANED = Counter(
     "saferun_reaper_cleaned_total",

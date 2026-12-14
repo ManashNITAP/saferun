@@ -681,3 +681,72 @@ manages; adding a runtime means changing that VM, which is unsupported. On Ubunt
 4. **How do you know your benchmark numbers are real?** The script writes every
    sample to JSON with the machine details, the docs quote those files, and the
    percentile method is defined in the code.
+
+---
+
+## Phase 7: Observability
+
+### Concepts
+
+**Logs, metrics, traces.** Three ways to see inside a running system.
+*Logs* are events with details ("run 42 finished: killed, oom"): great for one
+case, expensive to aggregate. *Metrics* are numbers sampled over time ("runs per
+second", "p95 start time"): cheap, good for dashboards and alerts, no detail.
+*Traces* follow one request across components with timed spans: they answer "where
+did the time go for this request?". SafeRun has JSON logs and metrics; traces are
+optional future work.
+
+**Pull model.** Each process keeps its metrics in memory and serves them as text on
+`/metrics`. Prometheus fetches ("scrapes") every target every few seconds and stores
+the values with a timestamp. The process does not need to know Prometheus exists;
+if Prometheus is down, nothing breaks. A target that stops answering shows up as
+`up == 0`, which is itself a useful signal.
+
+**Counter, gauge, histogram.** A *counter* only goes up (runs finished, 429s sent);
+you look at its rate. A *gauge* goes up and down (idle pool sandboxes, active
+sandboxes). A *histogram* counts observations into buckets (`<= 5 ms`, `<= 10 ms`,
+... `<= 21 s`); from the buckets Prometheus estimates percentiles.
+
+**Percentiles.** p50 (the median) is the typical case; p95 means 95% of requests
+were at least this fast, so 1 in 20 was slower. Averages hide the slow tail that
+users feel, which is why SLOs use p95/p99. `histogram_quantile` *estimates* a
+percentile by interpolating inside a bucket, so bucket edges should sit near the
+values you care about. Our start buckets go from 5 ms (warm) to 21 s (cold under
+load).
+
+**Labels and cardinality.** `saferun_runs_total{status="killed", start_kind="warm"}`
+is one time series per combination of label values. Labels must have a few fixed
+values: a `run_id` label would create a new series per run and eventually bring
+Prometheus down. That is why no metric is labelled with a run, key or session.
+
+**Finding scaled workers.** The workers run as 2 replicas with no fixed names.
+Docker's DNS answers the service name `worker` with one address per replica, and
+Prometheus' `dns_sd_configs` turns those into scrape targets automatically.
+
+### Gotchas we hit
+- **Port 3000 was taken** by a local PostgreSQL install on this laptop (not part of
+  SafeRun). Docker's error was "forbidden by its access permissions", not "in use".
+  Host ports for Grafana and Prometheus are now settings (`GRAFANA_PORT`,
+  `PROMETHEUS_PORT`).
+- **Grafana's first start takes minutes on Docker Desktop**: several hundred
+  SQLite schema migrations on a bind-backed volume. The health check got a
+  `start_period` so compose does not call it unhealthy too early.
+- **A metric that is defined is not a metric that is counted.**
+  `saferun_rate_limited_total` existed since Phase 4 but nothing incremented it
+  (an unused hook). The 429 paths now count it with a `reason` label, including the
+  session limit, which the hook never covered.
+- **Label order in `/metrics` text is not the order you wrote.** prometheus-client
+  prints labels sorted by name (`runtime`, `start_kind`, `status`), so a test that
+  searched for `status="succeeded",start_kind=...` as one string failed. The test now
+  checks each label on its own. Treat the text format as data, not a string.
+
+### Explain it in an interview
+1. **Why histograms and not averages for start time?** The warm/cold mix makes the
+   distribution bimodal (ms vs seconds); an average describes neither. Percentiles
+   per `kind` show both.
+2. **Why can't you add up p95s from two workers?** Percentiles do not combine. You
+   add the *bucket counters* of all workers and compute one percentile from the sum,
+   which is what `sum by (le) (rate(..._bucket[...]))` does.
+3. **What would you alert on?** `status="error"` runs (our fault), `up == 0` for a
+   worker, the pool at 0 for minutes (cold starts for everyone), p95 queue wait
+   above a few seconds (not enough workers).
