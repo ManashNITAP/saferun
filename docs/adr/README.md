@@ -41,3 +41,4 @@ decisions made while building.
 | [0032](0032-proxy-on-its-own-network.md) | Egress proxy on its own network | 5 |
 | [0033](0033-gvisor-not-on-docker-desktop.md) | gVisor cannot be verified on Docker Desktop | 6 |
 | [0034](0034-concurrency-and-session-locks.md) | Per-key concurrency and session locks taken by the API | 3 |
+| [0035](0035-run-networks-without-host-address.md) | Per-run networks give the host no address | 5 |

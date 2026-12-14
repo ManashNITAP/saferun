@@ -113,3 +113,44 @@ def other_api(api_up: None) -> Iterator[SafeRunClient]:
     c = create_key(f"tests-other-{uuid.uuid4().hex[:6]}", rate_per_minute=10_000, max_concurrent=50)
     yield c
     c.close()
+
+
+def sandbox_containers(client: Any, **labels: str) -> list[dict[str, Any]]:
+    """SafeRun containers (``saferun=1`` plus ``saferun.<k>=<v>`` labels) as raw dicts.
+
+    One API call. ``client.containers.list()`` instead inspects each container in
+    turn, which fails with 404 when one is removed in between (races with the
+    pool and the reaper).
+    """
+    filters = ["saferun=1", *[f"saferun.{k}={v}" for k, v in labels.items()]]
+    found: list[dict[str, Any]] = client.api.containers(all=True, filters={"label": filters})
+    return found
+
+
+def assert_no_leaked_sandboxes(client: Any, timeout: float = 30) -> None:
+    """SPEC 9.5: after a suite, only pool or session sandboxes, and no run networks,
+    may exist.
+
+    One-shot run sandboxes are destroyed right after their result is recorded (so
+    give in-flight cleanup ``timeout`` seconds). ``client`` is a docker client.
+    """
+    allowed = {"pool", "session"}
+    deadline = time.monotonic() + timeout
+    while True:
+        leaked = [
+            c
+            for c in sandbox_containers(client)
+            if (c.get("Labels") or {}).get("saferun.kind") not in allowed
+            and (c.get("Labels") or {}).get("saferun.kind") != "test"  # driver tests' own
+        ]
+        if not leaked or time.monotonic() > deadline:
+            break
+        time.sleep(1)
+    assert not leaked, [(c["Id"][:12], (c.get("Labels") or {}).get("saferun.kind")) for c in leaked]
+    # Allowlist runs create a private network each; it must go with the run.
+    while True:
+        nets = [n["Name"] for n in client.api.networks() if n["Name"].startswith("saferun-run-")]
+        if not nets or time.monotonic() > deadline:
+            break
+        time.sleep(1)
+    assert not nets, f"leaked run networks: {nets}"

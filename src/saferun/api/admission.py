@@ -58,7 +58,39 @@ async def release_concurrency_slot(state: ApiState, key_id: uuid.UUID, run_id: u
     await state.scripts.release_slot(key_id, run_id)
 
 
-async def enqueue_run(state: ApiState, run_id: uuid.UUID, key: KeyInfo) -> None:
+# A session run holds the session lock from admission until it finishes. The
+# lock's expiry covers time spent in the queue too; the worker renews it to the
+# run's own deadline when it starts (and refuses to run if someone else holds it).
+SESSION_LOCK_QUEUE_MARGIN_S = 600
+
+
+async def acquire_session_lock(
+    state: ApiState, session_id: uuid.UUID, run_id: uuid.UUID, timeout_s: int
+) -> None:
+    """One run at a time per session (SPEC 8.10): 409 ``session_busy`` otherwise."""
+    ok = await state.redis.set(
+        keys.session_lock(session_id),
+        str(run_id),
+        nx=True,
+        ex=timeout_s + SESSION_LOCK_QUEUE_MARGIN_S,
+    )
+    if not ok:
+        raise ApiError(
+            409,
+            "session_busy",
+            "Another run is using this session; retry when it has finished",
+            {"session_id": str(session_id)},
+            headers={"Retry-After": "1"},
+        )
+
+
+async def release_session_lock(state: ApiState, session_id: uuid.UUID, run_id: uuid.UUID) -> None:
+    await state.scripts.release_lock(keys.session_lock(session_id), str(run_id))
+
+
+async def enqueue_run(
+    state: ApiState, run_id: uuid.UUID, key: KeyInfo, session_id: uuid.UUID | None = None
+) -> None:
     """Hand the run to the workers. On failure the run is marked ``error``."""
     try:
         await streams.enqueue(state.redis, kind="run", run_id=str(run_id))
@@ -68,6 +100,8 @@ async def enqueue_run(state: ApiState, run_id: uuid.UUID, key: KeyInfo) -> None:
             await repo.fail_run(db, run_id, "enqueue_failed", from_statuses=("queued",))
             await db.commit()
         await release_concurrency_slot(state, key.id, run_id)
+        if session_id is not None:
+            await release_session_lock(state, session_id, run_id)
         raise ApiError(503, "unavailable", "Queue unavailable, try again") from exc
 
 
@@ -94,9 +128,13 @@ async def request_cancel(state: ApiState, run_id: uuid.UUID) -> None:
     await state.redis.set(keys.cancel_flag(run_id), "1", ex=300)
 
 
-async def cancelled_before_start(state: ApiState, run_id: uuid.UUID, key: KeyInfo) -> None:
-    """A queued run was cancelled by the API: free its slot and notify listeners."""
+async def cancelled_before_start(
+    state: ApiState, run_id: uuid.UUID, key: KeyInfo, session_id: uuid.UUID | None = None
+) -> None:
+    """A queued run was cancelled by the API: free its slot (and session) and notify."""
     await release_concurrency_slot(state, key.id, run_id)
+    if session_id is not None:
+        await release_session_lock(state, session_id, run_id)
     await publish_end(
         state.redis, keys.run_log(run_id), "cancelled", None, state.settings.run_log_ttl_seconds
     )

@@ -63,6 +63,21 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) 
 return 0
 """
 
+# Hold a lock for ``owner``: extend it if we already own it, take it if it is free,
+# refuse if someone else holds it. KEYS[1]=lock  ARGV[1]=owner  ARGV[2]=ttl ms
+CLAIM_LOCK = """
+local v = redis.call('GET', KEYS[1])
+if v == ARGV[1] then
+  redis.call('PEXPIRE', KEYS[1], ARGV[2])
+  return 1
+end
+if not v then
+  redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+  return 1
+end
+return 0
+"""
+
 # Counting semaphore whose entries expire (crash-safe): members scored by expiry.
 # KEYS[1]=zset  ARGV[1]=max  ARGV[2]=member  ARGV[3]=ttl ms
 SEMAPHORE_ACQUIRE = """
@@ -86,6 +101,7 @@ class Scripts:
         self._bucket = r.register_script(TOKEN_BUCKET)
         self._slot = r.register_script(ACQUIRE_SLOT)
         self._cad = r.register_script(COMPARE_AND_DELETE)
+        self._claim = r.register_script(CLAIM_LOCK)
         self._sem = r.register_script(SEMAPHORE_ACQUIRE)
 
     async def take_token(
@@ -111,6 +127,11 @@ class Scripts:
 
     async def release_lock(self, key: str, owner: str) -> bool:
         res: Any = await self._cad(keys=[key], args=[owner])
+        return bool(int(res))
+
+    async def claim_lock(self, key: str, owner: str, ttl_ms: int) -> bool:
+        """Take or extend ``key`` for ``owner``; False if another owner holds it."""
+        res: Any = await self._claim(keys=[key], args=[owner, ttl_ms])
         return bool(int(res))
 
     async def semaphore_acquire(self, key: str, limit: int, member: str, ttl_ms: int) -> bool:

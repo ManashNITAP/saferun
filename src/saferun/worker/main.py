@@ -9,6 +9,9 @@ Background tasks inside one worker:
   we cannot start immediately.
 * **recovery**: every 30 s, ``XAUTOCLAIM`` jobs pending for too long and decide
   what to do based on the run's state and its owner's heartbeat.
+* **pool**: keep ``POOL_TARGET_SIZE`` warm sandboxes ready (SPEC 8.9).
+* **reaper**: every 30 s, if this worker wins the reaper lock, clean up orphans
+  (SPEC 8.12).
 
 Run with:  python -m saferun.worker
 """
@@ -36,9 +39,13 @@ from saferun.queue.client import make_redis
 from saferun.queue.lua import Scripts
 from saferun.sandbox.classify import TERMINAL_STATUSES
 from saferun.sandbox.docker_runtime import DockerRuntime
+from saferun.sandbox.network import NetworkManager
+from saferun.sandbox.pool import WarmPool
 from saferun.storage.blobstore import LocalBlobStore
 from saferun.worker.executor import Services, execute_run
 from saferun.worker.livelog import publish_end
+from saferun.worker.reaper import Reaper
+from saferun.worker.sessions import handle_session_close, handle_session_create
 
 log = get_logger(__name__)
 
@@ -66,8 +73,12 @@ class Worker:
         self.stopping = asyncio.Event()
         self.slots = asyncio.Semaphore(settings.worker_concurrency)
         self.in_flight: dict[str, asyncio.Task[None]] = {}  # msg_id -> task
-        self.handlers: dict[str, JobHandler] = {}
+        self.handlers: dict[str, JobHandler] = {
+            "session_create": handle_session_create,
+            "session_close": handle_session_close,
+        }
         self.background: list[Callable[[], Coroutine[Any, Any, None]]] = []
+        self.reaper = Reaper(svc, svc.runtime)
 
     # ------------------------------------------------------------- heartbeat
     async def heartbeat_loop(self) -> None:
@@ -191,8 +202,20 @@ class Worker:
                 self.redis, keys.run_log(run_id), "error", None, self.settings.run_log_ttl_seconds
             )
             await self.svc.scripts.release_slot(run.api_key_id, run_id)
+            if run.session_id is not None:
+                await self.svc.scripts.release_lock(keys.session_lock(run.session_id), str(run_id))
         await streams.ack(self.redis, msg_id)
         return 1
+
+    # ---------------------------------------------------------------- reaper
+    async def reaper_loop(self) -> None:
+        """First pass right away: it removes pools left by workers that died."""
+        while not self.stopping.is_set():
+            try:
+                await self.reaper.run_once()
+            except Exception:
+                log.exception("reaper_failed")
+            await self._sleep(self.settings.reaper_interval_seconds)
 
     # ---------------------------------------------------------------- control
     async def _sleep(self, seconds: float) -> None:
@@ -211,8 +234,11 @@ class Worker:
             self.heartbeat_loop,
             self.consume_loop,
             self.recovery_loop,
+            self.reaper_loop,
             *self.background,
         ]
+        if self.svc.pool is not None:
+            loops.append(self.svc.pool.run)
         tasks: list[asyncio.Task[None]] = [asyncio.create_task(fn()) for fn in loops]
         log.info("worker_started", concurrency=self.settings.worker_concurrency)
         await self.stopping.wait()
@@ -220,6 +246,8 @@ class Worker:
         if self.in_flight:
             log.info("worker_draining", in_flight=len(self.in_flight))
             await asyncio.wait(list(self.in_flight.values()), timeout=SHUTDOWN_GRACE_S)
+        if self.svc.pool is not None:
+            await self.svc.pool.close()  # SPEC 8.9: destroy our idle sandboxes on SIGTERM
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -231,14 +259,26 @@ def build_services(settings: Settings, worker_id: str) -> tuple[Services, Any]:
     """Create clients and the executor's services. Returns (services, db engine)."""
     engine = make_engine(settings.database_url)
     redis: Redis = make_redis(settings.redis_url)
+    runtime = DockerRuntime(settings.runtime)
+    pool = None
+    if settings.pool_target_size > 0:
+        pool = WarmPool(
+            runtime,
+            settings.sandbox_image,
+            worker_id,
+            target=settings.pool_target_size,
+            max_idle_s=settings.pool_max_idle_seconds,
+        )
     svc = Services(
         settings=settings,
         db=make_session_factory(engine),
-        runtime=DockerRuntime(settings.runtime),
+        runtime=runtime,
         blobs=LocalBlobStore(settings.blob_dir),
         worker_id=worker_id,
         redis=redis,
         scripts=Scripts(redis),
+        pool=pool,
+        networks=NetworkManager(runtime.client, settings.proxy_container),
     )
     return svc, engine
 

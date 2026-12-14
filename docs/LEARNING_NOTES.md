@@ -373,3 +373,230 @@ stream (not just broadcast), a client that connects late reads from id `0-0` fir
 7. **Why can't the WebSocket take the key in the URL?** URLs land in access logs,
    proxy logs and browser history. We accept a header, or a first `auth` message
    for browsers.
+
+## Phase 4: Warm pool + sessions + reaper
+
+### Concepts
+
+**Cold vs warm start.** A *cold* start creates a container for the request: on
+this machine that is ~4 s through the API (Docker Desktop is slow at it). A *warm*
+start takes a container that was created earlier and has been idling (`sleep
+infinity`), ready for an `exec`. Measured through the API: warm `sandbox_start`
+median 5–6 ms vs cold ~4 s; a whole hello-world run ~0.4 s vs ~4.4 s.
+
+**Why pool sandboxes are single-use (D10, D11).** Reusing a container after a run
+would carry over its files, `/tmp`, environment and background processes, so
+tenant B could read tenant A's data. "Cleaning" a container properly is hard to
+get right (hidden files, processes that hide, kernel state). Throwing it away is
+simple and certain. The pool hides the cost by creating replacements in advance.
+Only the default profile is pooled, because limits are fixed when a container is
+created.
+
+**Session state.** A session is the opposite trade-off: the *same* container on
+purpose, so files survive between runs, like a notebook. It belongs to one API
+key, has its own fixed limits, an idle timeout and a hard lifetime (1 h), and
+only one run at a time may use it.
+
+**Distributed locks with expiry.** "Only one run per session" must hold across
+API replicas and workers, so the lock lives in Redis: `SET lock <run_id> NX EX
+<ttl>`. `NX` = only if nobody holds it; `EX` = it disappears by itself if the
+holder crashes (no deadlock forever). Release with *compare-and-delete* (Lua: delete
+only if the value is still my run id), so a slow holder whose lock already expired
+cannot delete someone else's lock. An expiring lock can expire too early, so the
+worker re-checks and extends it (`claim_lock`) before it touches the container.
+
+**Orphan cleanup (the reaper).** Crashes leave things behind: containers of dead
+workers, sessions nobody closes, slots never released, queue consumers that no
+longer exist. A periodic job finds them by rules ("pool container whose worker has
+no heartbeat"), never by guesswork, and only one worker runs it at a time (Redis
+lock `saferun:reaper`, `SET NX EX 25`).
+
+### Gotchas we hit
+- **The lock was released after the result was visible.** A client that sent its
+  next session run as soon as it saw the result got `409 session_busy`, because
+  the worker wrote the final status first and released the lock afterwards. The
+  same race existed for the per-key concurrency slot. Fix: release both as soon
+  as execution is over, *before* the final database write.
+- **Cancel looked slow; container creation was the real cost.** A cancel test
+  took ~17 s. The database showed why: `sandbox_start_ms = 13,687`, meaning a
+  cold create under load (two pools refilling plus test traffic) took 13.7 s, and
+  the cancel arrived during it. A create cannot be interrupted. Two fixes: skip
+  executing if a cancel arrived while the sandbox was being prepared, and stop a
+  run with `docker kill` (sub-second) instead of `docker rm -f` (seconds), removing
+  the container after the result is recorded. The test now cancels once the code
+  has really started (its first line is in the live log).
+- **Listing containers can race with removal.** `client.containers.list()` inspects
+  each container one by one, and got 404 when the pool or reaper removed one in
+  between. Tests now use the low-level `client.api.containers()` (one call).
+- **Warm sandboxes have no `run_id` label** (labels are fixed at creation). Tests
+  that look a run's container up by label now use a non-default profile to force a
+  cold, labelled sandbox. Attack 22 instead asks the sandbox for its own container
+  id (`/proc/self/mountinfo` shows `.../containers/<id>/hostname`) and checks that
+  exact container is gone.
+- **Our own test found the secret in itself.** The attack-17 "hunter" scanned
+  `/workspace` and found the secret in `main.py`, which is its own source code.
+  The needle is now assembled at runtime.
+- **Windows clock resolution.** `time.time()` ticks about every 15 ms on Windows, so
+  a sandbox created in the same tick has age 0, and "older than 0 s" was false in
+  a unit test.
+- **Text encoding on Windows.** An edit script read a UTF-8 file with the default
+  Windows code page (cp1252) and wrote it back as UTF-8, turning `☃` into
+  `â˜ƒ`. Always pass `encoding="utf-8"` explicitly.
+
+### Surprises
+- The first reaper pass removed 7 queue consumers left by worker restarts during
+  Phase 3 testing. Consumer groups remember every consumer name forever unless
+  you delete them.
+- `docker kill` on a worker: the surviving worker's reaper removed all of the dead
+  worker's pool sandboxes within ~26 s (heartbeat TTL 15 s + reaper interval 30 s).
+
+### Explain it in an interview
+1. **How did you cut start latency from seconds to milliseconds without weakening
+   isolation?** A per-worker pool of pre-created, default-profile sandboxes. Each
+   is used once and destroyed, so speed comes from doing the slow part early, not
+   from sharing containers. Measured: ~5 ms vs ~4 s to get a sandbox.
+2. **Why not return a sandbox to the pool after a run?** Proving a used container
+   is clean is hard (files, processes, env, kernel state). Destroying it is
+   simple and certain; attack 17 checks files, `/tmp`, env and processes.
+3. **How do you guarantee one run per session across many processes?** A Redis
+   lock with the run id as value, `NX` + expiry, compare-and-delete release, and
+   the worker re-claims and extends it before using the container. A second run
+   gets 409.
+4. **What happens to sessions nobody closes?** The reaper marks them `expired`
+   after the idle timeout or the 1 h lifetime and destroys their container. Tested
+   with a 30 s idle timeout.
+5. **How do you detect OOM in a session, where the container's OOM counter only
+   grows?** Read `memory.events` `oom_kill` before each run (the baseline) and
+   compare after. Two OOMs in a row in one session are both detected, and the
+   session keeps working.
+6. **What does the reaper clean, and why is it safe to run on any worker?** Dead
+   workers' pool and run containers, finished runs' containers, closed or expired
+   sessions, stale slots, dead consumers. Every rule is checked against a source
+   of truth (heartbeat key, database row), and one Redis lock keeps passes from
+   overlapping.
+
+---
+
+## Phase 5: Egress control + the attack suite
+
+### Concepts
+
+**Egress vs ingress.** Ingress is traffic coming *in* to a machine; egress is
+traffic going *out*. Sandboxes never accept connections, so the interesting
+direction is egress: untrusted code that can open connections can leak data
+(exfiltration), attack other machines (using our IP), or reach things that trust
+"local" callers, such as a cloud metadata service or a database without a
+password.
+
+**Default deny.** Runs get `network_mode="none"`: only a loopback interface, no
+route, no DNS. Nothing to configure and nothing to get wrong. The allowlist is
+opt-in per run (`network="allowlist"`), for things like `pip install`.
+
+**Forward proxy and `CONNECT`.** A forward proxy makes requests *on behalf of*
+clients. For plain HTTP the client sends the full URL (`GET http://host/path`).
+For HTTPS it sends `CONNECT pypi.org:443`; the proxy opens a TCP connection and
+then just copies bytes both ways. The TLS stays end-to-end between the sandbox and
+the site, so the proxy never sees the content, only the host name and port. That
+is enough to allow or refuse, and it means we never hold a TLS key.
+
+**Why a proxy and not firewall rules on IPs?** Allowlists are about *names*
+(`pypi.org`), but sites live behind CDNs whose IPs change all the time and are
+shared with thousands of other sites. An IP rule for "pypi.org" would also allow
+every other customer of that CDN. The proxy sees the name the client asked for.
+
+**Internal networks.** A Docker network created with `internal: true` has no
+default route and no external DNS: the only machines reachable are the other
+containers on it. Each allowlist run gets its own one
+(`saferun-run-<12 hex>`), shared only with the proxy. So the *only* way out is
+through Squid, and two runs never see each other.
+
+**DNS inside the sandbox.** The sandbox cannot resolve `pypi.org` at all (no
+external DNS on an internal network). It does not need to: it sends the name to
+the proxy, and the proxy resolves it. This also closes DNS as an exfiltration
+channel (`secret.attacker.com` lookups), which is a classic way to leak data out
+of "no network" environments.
+
+**SSRF and the metadata service.** Server-Side Request Forgery is tricking a
+server into making a request for you. On cloud VMs, `169.254.169.254` answers
+anyone on the machine with temporary credentials for the VM's role. Code that can
+reach it can often take over the cloud account. Squid refuses link-local and
+private ranges, and the metadata IP is not an allowlisted name anyway.
+
+**DNS rebinding and rule order.** If we checked only names, an attacker could
+allowlist-proof a name that *resolves* to `127.0.0.1` or `10.x`. If we checked
+only IPs, Squid would first have to resolve arbitrary names (which itself leaks
+the name to DNS). So the rules are ordered: (1) refuse names not on the list,
+**without resolving them** (`dstdomain -n`); (2) for allowed names, resolve and
+refuse private, loopback and link-local addresses; (3) allow. Squid connects to
+the address it checked, so the answer cannot change between check and use.
+
+**The host's address on the bridge (ADR 0035).** A probe showed that even on an
+internal network the host answers on the gateway address (`.1`). Our services
+listen on `127.0.0.1` only, so nothing was exposed, but on a Linux server anything
+listening on `0.0.0.0` would be reachable. Creating the network with
+`com.docker.network.bridge.inhibit_ipv4=true` gives the host no address there at
+all. Lesson: "internal" means "no route out", not "isolated from the host".
+
+**The proxy is also an attack surface.** It parses requests from untrusted code.
+So it runs read-only, with all capabilities dropped, `no-new-privileges`, as a
+non-root user, with no cache, and with `via off` / `forwarded_for delete` so it
+does not leak internal addresses to sites. The entrypoint validates every
+allowlist entry against `[a-z0-9.-]` before writing Squid's file.
+
+**An attack suite as a contract.** The 23 rows in SPEC 9.3 are written as tests
+that try the attack for real and assert the *outcome* (killed, refused, not
+found), not the mechanism. If someone later "simplifies" a setting, the
+corresponding attack test fails. They run on every change, like unit tests.
+
+### Gotchas we hit
+- **"Internal" did not mean "away from the host".** A probe from an allowlist
+  sandbox got *connection refused* (an answer!) from the network's gateway
+  address: the host's own TCP stack. Fixed with `inhibit_ipv4` (ADR 0035), and
+  attack 16 now scans the gateway and every `.1` in both modes.
+- **The root filesystem is read-only, so `pip install` must target the
+  workspace.** Allowlist runs get `PYTHONPATH=/workspace/.deps`; install with
+  `pip install --target /workspace/.deps ...` (attack 14 does exactly that).
+- **Squid has more than one way to say no.** Attack 12 expected the log tag
+  `TCP_DENIED/403`, but the proxy logged `TCP_DENIED_ABORTED/403`: the client had
+  read the 403 and hung up first. Both are denials; the test now checks that every
+  log line for the target is a `TCP_DENIED*` with status 403, which is the same
+  property, stated correctly.
+- **Wall-clock time is not the property.** Attack 22 asserted "the run took
+  < 15 s" to prove orphan processes do not hold the run open. Once, under load,
+  queueing plus a cold start took 22 s, with the exec itself fast. The test now
+  checks the server's `exec` timing (2.1 s measured quietly); had the orphans held
+  the run, exec would last until the 20 s timeout.
+- **A network with endpoints cannot be removed.** The proxy is attached to every
+  run network, so cleanup disconnects every endpoint first, then removes the
+  network; the reaper repeats this for networks whose run already finished.
+
+### Surprises
+- A name that is not on the list never reaches DNS: Squid refuses it from the name
+  alone, so `exfil-<secret>.attacker.invalid` lookups never leave the proxy.
+- Allowlist runs are the slowest kind (network create + proxy connect + cold
+  container + the real download): about 30 s for a small `pip install` on Docker
+  Desktop.
+
+### Explain it in an interview
+1. **How do you let code install packages without opening the internet?** Opt-in
+   allowlist mode: a private internal network per run whose only other member is a
+   Squid proxy that allows a few domains on ports 80/443 and refuses private and
+   metadata addresses. Default runs have no network at all.
+2. **Why can't the sandbox resolve DNS, and why is that good?** Internal networks
+   have no external DNS. The proxy resolves allowed names on the sandbox's behalf,
+   so DNS cannot be used to smuggle data out.
+3. **What is SSRF against cloud metadata?** Making a server request
+   `169.254.169.254`, which hands out cloud credentials to anyone on the VM. Blocked
+   twice: it is not an allowed name, and its range is refused even if an allowed
+   name resolved to it.
+4. **What is DNS rebinding and how does your rule order help?** An allowed-looking
+   name that resolves to an internal IP. Squid checks the name first (without DNS),
+   then checks the resolved address against private ranges, then connects to the
+   address it checked.
+5. **What did attack 16 teach you?** "No route to the internet" is not "isolated
+   from the host": the bridge gateway is the host. Measure, then mitigate
+   (`inhibit_ipv4`), then keep a test that would catch a regression.
+6. **How do you keep an attack suite honest?** Each test performs the real attack
+   and asserts the outcome (killed, refused, not found) rather than the presence of
+   a setting; when a test failed for the wrong reason, we fixed the assertion to
+   state the property more precisely, never to make it easier to pass.

@@ -8,7 +8,7 @@ import uuid
 import httpx
 import pytest
 
-from tests.conftest import API_URL, SafeRunClient, b64, create_key, revoke_key
+from tests.conftest import API_URL, SafeRunClient, create_key, revoke_key
 
 pytestmark = pytest.mark.integration
 
@@ -93,23 +93,6 @@ def test_revoked_key_is_rejected(api_up: None) -> None:
     r = c.http.get(f"/v1/runs/{uuid.uuid4()}")
     assert r.status_code == 401  # this API process cleared its cache on revoke
     c.close()
-
-
-def test_path_traversal_rejected(api: SafeRunClient) -> None:
-    """Attack 20 through the live API."""
-    r = api.post_run("print(1)", files=[{"path": "../../etc/x", "content_b64": b64(b"x")}])
-    assert r.status_code == 400 and r.json()["error"]["code"] == "validation_error"
-
-
-def test_huge_input_rejected(api: SafeRunClient) -> None:
-    """Attack 21 through the live API: 50 MB body."""
-    payload = (
-        b'{"code":"print(1)","files":[{"path":"a","content_b64":"'
-        + b"A" * (50 * 1024 * 1024)
-        + b'"}]}'
-    )
-    r = api.http.post("/v1/runs", content=payload, headers={"content-type": "application/json"})
-    assert r.status_code == 413
 
 
 def test_docs_and_health(api_up: None) -> None:

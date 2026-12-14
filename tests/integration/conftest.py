@@ -13,6 +13,7 @@ from saferun.sandbox import default_spec
 from saferun.sandbox.docker_runtime import DockerRuntime
 from saferun.sandbox.runner import RunOutcome, run_code
 from saferun.sandbox.runtime import RuntimeName, SandboxHandle
+from tests.conftest import assert_no_leaked_sandboxes
 
 RUNTIME: RuntimeName = "runsc" if os.environ.get("SAFERUN_RUNTIME") == "runsc" else "runc"
 IMAGE = os.environ.get("SAFERUN_SANDBOX_IMAGE", "saferun/sandbox-python:latest")
@@ -41,6 +42,7 @@ def no_leftover_test_sandboxes(docker_client: docker.DockerClient) -> Iterator[N
     for c in left:
         c.remove(force=True)
     assert not left, f"leftover sandboxes: {[c.id[:12] for c in left]}"
+    assert_no_leaked_sandboxes(docker_client)
 
 
 def runtime_available(client: docker.DockerClient, name: str) -> bool:

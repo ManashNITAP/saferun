@@ -21,7 +21,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import ClientConnection, connect
 
 from saferun.queue import keys
-from tests.conftest import API_URL, TERMINAL, SafeRunClient, b64, create_key
+from tests.conftest import API_URL, TERMINAL, SafeRunClient, b64, create_key, sandbox_containers
 
 pytestmark = pytest.mark.integration
 
@@ -215,11 +215,18 @@ def test_concurrency_limit_returns_429_then_frees_slot(api_up: None) -> None:
 def test_cancel_running_run_stops_it_and_removes_sandbox(
     api: SafeRunClient, docker_client: docker.DockerClient
 ) -> None:
-    run_id = api.post_run("print('started', flush=True)\nimport time\ntime.sleep(50)", timeout_s=60)
-    run_id = run_id.json()["run_id"]
-    running = _wait_status(api, run_id, {"running", *TERMINAL}, timeout=60)
-    assert running["status"] == "running"
-    time.sleep(1.0)  # let the code start
+    # memory_mb=512: not the pool's profile, so a cold sandbox labelled with the run id
+    resp = api.post_run(
+        "print('started', flush=True)\nimport time\ntime.sleep(50)", timeout_s=60, memory_mb=512
+    )
+    run_id = resp.json()["run_id"]
+    # "running" means claimed; the sandbox may still be starting. Cancel only once
+    # the code has printed its first line (seen in the run's live log).
+    log_key = keys.run_log(run_id)
+    deadline = time.monotonic() + 90
+    while not any(f.get("data") == "started\n" for _, f in _redis().xrange(log_key)):
+        assert time.monotonic() < deadline, "the run never started"
+        time.sleep(0.2)
 
     t0 = time.monotonic()
     r = api.http.post(f"/v1/runs/{run_id}/cancel")
@@ -227,9 +234,11 @@ def test_cancel_running_run_stops_it_and_removes_sandbox(
     final = _wait_status(api, run_id, TERMINAL, timeout=30)
     assert final["status"] == "cancelled"
     assert time.monotonic() - t0 < 15, "cancel took too long"
-    assert (
-        docker_client.containers.list(all=True, filters={"label": f"saferun.run_id={run_id}"}) == []
-    )
+    # The result is recorded first; the (already killed) sandbox is removed right after.
+    deadline = time.monotonic() + 30
+    while sandbox_containers(docker_client, run_id=run_id) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    assert sandbox_containers(docker_client, run_id=run_id) == []
 
     # Cancelling a finished run is a no-op that reports the final status.
     again = api.http.post(f"/v1/runs/{run_id}/cancel")
@@ -260,21 +269,23 @@ def test_killing_a_worker_mid_run_triggers_recovery(
 ) -> None:
     """SPEC 8.5 recovery: the run's worker dies -> after min_idle (120 s) another
     worker reclaims the message; a one-shot run with attempt < 2 is run again."""
+    # memory_mb=512: not the pool's profile, so a cold sandbox labelled with the run id
     run_id = api.post_run(
         "print('attempt starting', flush=True)\nimport time\ntime.sleep(8)\nprint('done')",
         timeout_s=30,
+        memory_mb=512,
     ).json()["run_id"]
     assert _wait_status(api, run_id, {"running", *TERMINAL}, timeout=60)["status"] == "running"
 
     # "running" is set when a worker claims the run, before its sandbox exists.
     deadline = time.monotonic() + 30
-    sandboxes: list[Any] = []
+    sandboxes: list[dict[str, Any]] = []
     while not sandboxes and time.monotonic() < deadline:
-        sandboxes = docker_client.containers.list(filters={"label": f"saferun.run_id={run_id}"})
+        sandboxes = sandbox_containers(docker_client, run_id=run_id)
         time.sleep(0.2)
     assert len(sandboxes) == 1
     time.sleep(1.0)  # let the code start executing
-    owner = sandboxes[0].labels["saferun.worker"]
+    owner = sandboxes[0]["Labels"]["saferun.worker"]
     worker = docker_client.containers.get(owner.split("-")[0])  # hostname = container id
     assert worker.labels["com.docker.compose.service"] == "worker"
     worker.kill()  # SIGKILL: no graceful shutdown, no ack, no final status
@@ -283,13 +294,17 @@ def test_killing_a_worker_mid_run_triggers_recovery(
         assert final["status"] == "succeeded", final
         assert final["attempt"] == 2  # recovered and executed again
         assert final["stdout"] == "attempt starting\ndone\n"
+
+        # The dead worker's sandbox is an orphan: the reaper on the surviving worker
+        # must remove it (owner without heartbeat), together with its pool.
+        def orphans() -> list[dict[str, Any]]:
+            return sandbox_containers(docker_client, worker=owner)
+
+        deadline = time.monotonic() + 120
+        while orphans() and time.monotonic() < deadline:
+            time.sleep(2)
+        assert not orphans(), "the reaper did not remove the dead worker's sandboxes"
     finally:
         worker.reload()
         if worker.status != "running":
             worker.start()
-        # The dead worker's sandbox is an orphan. The reaper (Phase 4) removes such
-        # containers; until then the test removes it so it does not leak.
-        for c in docker_client.containers.list(
-            all=True, filters={"label": f"saferun.worker={owner}"}
-        ):
-            c.remove(force=True)

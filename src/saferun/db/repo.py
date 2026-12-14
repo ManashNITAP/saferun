@@ -13,10 +13,11 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Integer, cast, func, select, update
+from sqlalchemy import Integer, cast, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from saferun.db.models import ApiKey, Run, RunFile
+from saferun import limits
+from saferun.db.models import ApiKey, Run, RunFile, SandboxSession
 from saferun.security import display_prefix, generate_api_key, hash_api_key
 
 # --------------------------------------------------------------------- api keys
@@ -198,3 +199,147 @@ async def add_run_file(
             blob_key=blob_key,
         )
     )
+
+
+async def unfinished_run_ids(db: AsyncSession, run_ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
+    """Which of ``run_ids`` are still queued or running (the reaper's slot check)."""
+    if not run_ids:
+        return set()
+    stmt = select(Run.id).where(Run.id.in_(run_ids), Run.status.in_(("queued", "running")))
+    return set((await db.execute(stmt)).scalars().all())
+
+
+# --------------------------------------------------------------------- sessions
+
+OPEN_SESSION_STATUSES = ("starting", "active")
+
+
+def _seconds(value: Any) -> Any:
+    """SQL ``make_interval(secs => value)``: an interval computed by the database."""
+    return func.make_interval(0, 0, 0, 0, 0, 0, value)
+
+
+async def create_session(
+    db: AsyncSession,
+    *,
+    api_key_id: uuid.UUID,
+    runtime: str,
+    idle_timeout_s: int,
+    memory_mb: int,
+    cpus: float,
+    pids: int,
+    max_open: int,
+) -> SandboxSession | None:
+    """Insert a ``starting`` session, or return None if the key has ``max_open`` already.
+
+    The key's row is locked (``SELECT ... FOR UPDATE``) for the transaction, so two
+    concurrent requests from one key cannot both pass the count check.
+    """
+    await db.execute(select(ApiKey.id).where(ApiKey.id == api_key_id).with_for_update())
+    open_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(SandboxSession)
+            .where(
+                SandboxSession.api_key_id == api_key_id,
+                SandboxSession.status.in_(OPEN_SESSION_STATUSES),
+            )
+        )
+    ).scalar_one()
+    if open_count >= max_open:
+        return None
+    row = SandboxSession(
+        api_key_id=api_key_id,
+        runtime=runtime,
+        status="starting",
+        idle_timeout_s=idle_timeout_s,
+        memory_mb=memory_mb,
+        cpus=cpus,
+        pids=pids,
+        expires_at=func.now() + _seconds(float(limits.SESSION_MAX_LIFETIME_S)),
+    )
+    db.add(row)
+    await db.flush()
+    await db.refresh(row)
+    return row
+
+
+async def get_session(db: AsyncSession, session_id: uuid.UUID) -> SandboxSession | None:
+    return await db.get(SandboxSession, session_id, populate_existing=True)
+
+
+async def activate_session(db: AsyncSession, session_id: uuid.UUID, container_id: str) -> bool:
+    """``starting`` -> ``active`` with its container. False if closed meanwhile."""
+    stmt = (
+        update(SandboxSession)
+        .where(SandboxSession.id == session_id, SandboxSession.status == "starting")
+        .values(status="active", container_id=container_id, last_used_at=func.now())
+        .returning(SandboxSession.id)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none() is not None
+
+
+async def fail_starting_session(db: AsyncSession, session_id: uuid.UUID, reason: str) -> bool:
+    stmt = (
+        update(SandboxSession)
+        .where(SandboxSession.id == session_id, SandboxSession.status == "starting")
+        .values(status="error", error_reason=reason, closed_at=func.now())
+        .returning(SandboxSession.id)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none() is not None
+
+
+async def close_session(
+    db: AsyncSession, session_id: uuid.UUID, status: str, reason: str | None = None
+) -> bool:
+    """End an open session (``closed``, ``expired`` or ``error``). False if already ended."""
+    stmt = (
+        update(SandboxSession)
+        .where(
+            SandboxSession.id == session_id,
+            SandboxSession.status.in_(OPEN_SESSION_STATUSES),
+        )
+        .values(status=status, error_reason=reason, closed_at=func.now())
+        .returning(SandboxSession.id)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none() is not None
+
+
+async def touch_session(db: AsyncSession, session_id: uuid.UUID) -> None:
+    """Record use, which restarts the idle timer."""
+    await db.execute(
+        update(SandboxSession)
+        .where(SandboxSession.id == session_id)
+        .values(last_used_at=func.now())
+    )
+
+
+async def expire_due_sessions(db: AsyncSession) -> Sequence[SandboxSession]:
+    """Mark ``expired`` every active session past its lifetime or idle timeout."""
+    idle_deadline = SandboxSession.last_used_at + _seconds(SandboxSession.idle_timeout_s)
+    stmt = (
+        update(SandboxSession)
+        .where(
+            SandboxSession.status == "active",
+            or_(SandboxSession.expires_at < func.now(), idle_deadline < func.now()),
+        )
+        .values(status="expired", closed_at=func.now())
+        .returning(SandboxSession)
+    )
+    return (await db.execute(stmt)).scalars().all()
+
+
+async def fail_stuck_starting_sessions(
+    db: AsyncSession, older_than_s: int
+) -> Sequence[SandboxSession]:
+    """Sessions whose sandbox never came up (lost job, Docker down) become ``error``."""
+    stmt = (
+        update(SandboxSession)
+        .where(
+            SandboxSession.status == "starting",
+            SandboxSession.created_at < func.now() - _seconds(float(older_than_s)),
+        )
+        .values(status="error", error_reason="session_start_timeout", closed_at=func.now())
+        .returning(SandboxSession)
+    )
+    return (await db.execute(stmt)).scalars().all()

@@ -83,3 +83,21 @@ If gVisor does not work under WSL2 on your machine, a small Ubuntu VM (2 vCPU,
 4 GB RAM) works. Use the "Install Docker Engine" and "Install gVisor" blocks above.
 The GitHub Actions workflow in `.github/workflows/ci.yml` also runs the attack suite
 on gVisor on GitHub's Ubuntu runners.
+
+## 5. Requirements worth knowing
+
+- **Docker Engine features used by allowlist mode** (ADR 0035): `internal` bridge
+  networks created with the option `com.docker.network.bridge.inhibit_ipv4=true`,
+  so the host has no address on a sandbox's network. Verified on Docker Desktop
+  29.9 (Engine API 1.56). Recent Docker Engine releases on Linux support it too;
+  the attack suite (row 16) fails loudly if a sandbox can reach the host.
+- **No external DNS on internal networks.** Docker's embedded DNS does not forward
+  queries from internal networks, so an allowlist sandbox cannot resolve (or leak
+  data through) external names. Attack 15 checks this on your engine.
+- **Docker socket group on Linux.** The worker runs as uid 10001 and gets the
+  socket's group. On Docker Desktop that is 0 (the default). On Linux set
+  `DOCKER_SOCKET_GID` in `.env` to the output of `stat -c %g /var/run/docker.sock`.
+- **One SafeRun stack per Docker host.** The egress proxy has the fixed container
+  name `saferun-proxy` (workers and sandboxes find it by that name).
+- **Internet access** is needed to build images and for the allowlist attack tests
+  (row 14 installs `six` from PyPI through the proxy).

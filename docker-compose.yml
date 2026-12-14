@@ -79,6 +79,31 @@ services:
       retries: 20
     networks: [backend]
 
+  # Egress proxy for allowlist-mode runs (SPEC 8.11, ADRs 0015, 0032). It is on its
+  # own "egress" network (internet access) and NOT on "backend", so even a proxy bug
+  # cannot reach Postgres, Redis or the API. Workers connect it to each allowlist
+  # run's internal network for that run only. The name is fixed: workers find it by
+  # this name, and sandboxes use http://saferun-proxy:3128.
+  proxy:
+    build: ./proxy
+    image: saferun/proxy:latest
+    container_name: saferun-proxy
+    environment:
+      SAFERUN_EGRESS_ALLOWLIST: ${SAFERUN_EGRESS_ALLOWLIST:-pypi.org,files.pythonhosted.org}
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    healthcheck:
+      # A request for a name that is not allowlisted must be refused (403): proves
+      # Squid is up *and* enforcing. Shows up in the access log as healthcheck.invalid.
+      test: ["CMD-SHELL", "printf 'GET http://healthcheck.invalid/ HTTP/1.0\\r\\n\\r\\n' | nc -w 3 127.0.0.1 3128 | grep -q ' 403 '"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks: [egress]
+
   # Workers: the only component with the Docker socket (effectively root on the host,
   # so the worker is trusted and never runs user code itself). They run as uid 10001
   # and get the socket's group: 0 on Docker Desktop, the "docker" group's gid on Linux
@@ -101,6 +126,7 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
+      proxy: { condition: service_healthy }
     networks: [backend]
 
   # Test runner: a Linux container with the Docker socket (ADR 0027). Source code is
@@ -129,3 +155,5 @@ volumes:
 
 networks:
   backend:
+  # Normal bridge with internet access, used only by the proxy.
+  egress:

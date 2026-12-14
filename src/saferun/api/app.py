@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from redis.asyncio import Redis
 
 from saferun import __version__
-from saferun.api import routes_admin, routes_ops, routes_runs, ws
+from saferun.api import routes_admin, routes_ops, routes_runs, routes_sessions, ws
 from saferun.api.auth_cache import AuthCache
 from saferun.api.errors import install_error_handlers
 from saferun.api.middleware import BodySizeLimitMiddleware
@@ -74,6 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_body_bytes)
     install_error_handlers(app)
     app.include_router(routes_runs.router)
+    app.include_router(routes_sessions.router)
     app.include_router(ws.router)
     app.include_router(routes_admin.router)
     app.include_router(routes_ops.router)

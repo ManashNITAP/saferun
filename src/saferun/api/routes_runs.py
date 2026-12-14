@@ -17,6 +17,7 @@ from saferun.api import admission
 from saferun.api.auth import ApiKeyDep
 from saferun.api.auth_cache import KeyInfo
 from saferun.api.errors import ApiError
+from saferun.api.routes_sessions import get_owned_session
 from saferun.api.state import ApiState, get_state
 from saferun.db import repo
 from saferun.db.models import Run
@@ -157,11 +158,25 @@ async def create_run(
         if existing is not None:
             return await _replay(state, existing, body, key, code_sha)
 
-    if body.session_id is not None:
-        raise ApiError(404, "session_not_found", "Session not found")
-
     run_id = uuid.uuid4()
-    await admission.acquire_concurrency_slot(state, key, run_id)
+    session_id = body.session_id
+    memory_mb, cpus, pids = body.memory_mb, body.cpus, body.pids
+    if session_id is not None:
+        session = await get_owned_session(state, session_id, key)
+        if session.status != "active":
+            code = "session_not_ready" if session.status == "starting" else "session_not_active"
+            raise ApiError(
+                409, code, f"Session is {session.status}", {"session_status": session.status}
+            )
+        # Limits are the session's (fixed at creation); network is always none.
+        memory_mb, cpus, pids = session.memory_mb, float(session.cpus), session.pids
+        await admission.acquire_session_lock(state, session_id, run_id, body.timeout_s)
+    try:
+        await admission.acquire_concurrency_slot(state, key, run_id)
+    except BaseException:
+        if session_id is not None:
+            await admission.release_session_lock(state, session_id, run_id)
+        raise
     try:
         async with state.db() as db:
             run = Run(
@@ -173,9 +188,9 @@ async def create_run(
                 code=body.code,
                 code_sha256=code_sha,
                 timeout_s=body.timeout_s,
-                memory_mb=body.memory_mb,
-                cpus=Decimal(str(body.cpus)),
-                pids=body.pids,
+                memory_mb=memory_mb,
+                cpus=Decimal(str(cpus)),
+                pids=pids,
                 network_mode=body.network,
                 runtime=state.settings.runtime,
             )
@@ -198,6 +213,8 @@ async def create_run(
         # Two requests with the same Idempotency-Key raced; the other one won.
         await state.blobs.delete_prefix(f"runs/{run_id}")
         await admission.release_concurrency_slot(state, key.id, run_id)
+        if session_id is not None:
+            await admission.release_session_lock(state, session_id, run_id)
         async with state.db() as db:
             existing = await repo.get_run_by_idempotency_key(db, key.id, idem or "")
         if existing is None:
@@ -205,9 +222,11 @@ async def create_run(
         return await _replay(state, existing, body, key, code_sha)
     except BaseException:
         await admission.release_concurrency_slot(state, key.id, run_id)
+        if session_id is not None:
+            await admission.release_session_lock(state, session_id, run_id)
         raise
 
-    await admission.enqueue_run(state, run_id, key)
+    await admission.enqueue_run(state, run_id, key, session_id)
 
     if body.wait:
         out = await wait_for_run(state, run_id, key, body.timeout_s + WAIT_EXTRA_S)
@@ -277,7 +296,7 @@ async def cancel_run(run_id: uuid.UUID, request: Request, key: KeyInfo = ApiKeyD
         cancelled_now = await repo.cancel_queued_run(db, run_id)
         await db.commit()
     if cancelled_now:
-        await admission.cancelled_before_start(state, run_id, key)
+        await admission.cancelled_before_start(state, run_id, key, run.session_id)
         status = "cancelled"
     else:
         await admission.request_cancel(state, run_id)

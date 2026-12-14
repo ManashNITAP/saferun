@@ -169,6 +169,28 @@ class DockerRuntime:
         """Kill and remove the sandbox, and everything inside it."""
         await self.destroy_id(h.id)
 
+    def _kill_sync(self, container_id: str) -> None:
+        try:
+            self._api.kill(container_id)  # SIGKILL to every process in the container
+        except NotFound:
+            pass
+        except APIError as exc:
+            if exc.status_code != 409:  # 409: not running any more
+                raise
+
+    async def kill(self, h: SandboxHandle) -> None:
+        """Stop everything in the sandbox *now*; removal can happen later.
+
+        ``docker kill`` returns in well under a second, while a full removal
+        (``rm -f``) takes seconds on some hosts. The caller removes the
+        container afterwards (single-use sandboxes) or the reaper does.
+        """
+        try:
+            await anyio.to_thread.run_sync(self._kill_sync, h.id)
+        except DockerException as exc:
+            log.warning("sandbox_kill_failed", container_id=h.id[:12], error=str(exc))
+            await self.destroy(h)
+
     async def destroy_id(self, container_id: str) -> None:
         """Remove a sandbox by container id (used by the reaper)."""
         try:
@@ -323,9 +345,10 @@ class DockerRuntime:
         """Run ``argv`` in the sandbox, streaming output, with hard limits.
 
         ``timeout_s`` is the *outer watchdog*: if the command is still going after
-        that long (the inner ``timeout`` should have killed it earlier), we
-        destroy the whole sandbox. The same happens when the combined output
-        passes ``max_output_bytes`` or ``cancel`` is set.
+        that long (the inner ``timeout`` should have killed it earlier), we kill
+        the whole sandbox. The same happens when the combined output passes
+        ``max_output_bytes`` or ``cancel`` is set. A killed sandbox is unusable
+        (``sandbox_destroyed=True``); the caller removes it.
         """
         started = time.monotonic()
         try:
@@ -409,7 +432,7 @@ class DockerRuntime:
 
         destroyed = False
         if reason is not None:
-            await self.destroy(h)
+            await self.kill(h)
             destroyed = True
         # Unblock the reader thread if the stream is still open.
         await anyio.to_thread.run_sync(stream.close)

@@ -130,6 +130,15 @@ async def test_compare_and_delete_only_releases_own_lock(r: Redis, scripts: Scri
     assert await r.get("test:lock") is None
 
 
+async def test_claim_lock_extends_own_takes_free_refuses_other(r: Redis, scripts: Scripts) -> None:
+    assert await scripts.claim_lock("test:slock", "run-1", 60_000)  # free: taken
+    await r.pexpire("test:slock", 1000)
+    assert await scripts.claim_lock("test:slock", "run-1", 60_000)  # ours: extended
+    assert await r.pttl("test:slock") > 50_000
+    assert not await scripts.claim_lock("test:slock", "run-2", 60_000)  # someone else's
+    assert await r.get("test:slock") == "run-1"
+
+
 async def test_semaphore_limit_release_and_expiry(scripts: Scripts) -> None:
     sem = "test:sem"
     assert await scripts.semaphore_acquire(sem, 2, "a", 60_000)
