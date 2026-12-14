@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2  # setup-uv publishes no floating major tag
         with:
           python-version: "3.12"
       - run: uv sync --frozen --extra mcp --all-groups
@@ -43,7 +43,7 @@ jobs:
       SAFERUN_TEST_REDIS_URL: redis://127.0.0.1:56379/15
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2  # setup-uv publishes no floating major tag
         with:
           python-version: "3.12"
       - run: uv sync --frozen --extra mcp --all-groups
