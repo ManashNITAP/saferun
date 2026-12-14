@@ -201,12 +201,12 @@ async def add_run_file(
     )
 
 
-async def unfinished_run_ids(db: AsyncSession, run_ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
-    """Which of ``run_ids`` are still queued or running (the reaper's slot check)."""
+async def run_statuses(db: AsyncSession, run_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
+    """Status of each of ``run_ids`` that has a row (the reaper's slot check)."""
     if not run_ids:
-        return set()
-    stmt = select(Run.id).where(Run.id.in_(run_ids), Run.status.in_(("queued", "running")))
-    return set((await db.execute(stmt)).scalars().all())
+        return {}
+    stmt = select(Run.id, Run.status).where(Run.id.in_(run_ids))
+    return {rid: str(status) for rid, status in (await db.execute(stmt)).all()}
 
 
 # --------------------------------------------------------------------- sessions

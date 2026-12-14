@@ -1,4 +1,4 @@
-"""Reaper rules that need no Docker: the teardown grace and the lock renewal.
+"""Reaper rules that need no Docker: teardown grace, lock renewal, stale slots.
 
 Uses a real Redis for the lock (same database rules as test_queue_redis.py), fake
 containers and a fake run table.
@@ -81,10 +81,14 @@ def runs(monkeypatch: pytest.MonkeyPatch) -> dict[uuid.UUID, Any]:
     async def get_run(_db: Any, run_id: uuid.UUID) -> Any:
         return table.get(run_id)
 
+    async def run_statuses(_db: Any, run_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+        return {u: table[u].status for u in run_ids if u in table}
+
     async def nothing(*_a: Any, **_k: Any) -> list[Any]:
         return []
 
     monkeypatch.setattr(repo, "get_run", get_run)
+    monkeypatch.setattr(repo, "run_statuses", run_statuses)
     monkeypatch.setattr(repo, "expire_due_sessions", nothing)
     monkeypatch.setattr(repo, "fail_stuck_starting_sessions", nothing)
     return table
@@ -179,3 +183,54 @@ async def test_lock_is_renewed_during_a_long_pass(r: Redis, runs: dict[uuid.UUID
     # Renewed to LOCK_TTL_S before the second removal (it had been cut to 1 s).
     assert 20_000 < ttls[1] <= reaper_mod.LOCK_TTL_S * 1000, ttls
     assert await r.get(keys.REAPER_LOCK) is None  # released at the end
+
+
+# ------------------------------------------------------------ concurrency slots
+async def test_slot_of_a_finished_run_is_removed(r: Redis, runs: dict[uuid.UUID, Any]) -> None:
+    key_id = uuid.uuid4()
+    done, running = uuid.uuid4(), uuid.uuid4()
+    runs[done] = finished(5)
+    runs[running] = SimpleNamespace(status="running", finished_at=None)
+    await r.sadd(keys.active_runs(key_id), str(done), str(running))
+    counts = await make_reaper(r, FakeRuntime([])).run_once()
+    assert await r.smembers(keys.active_runs(key_id)) == {str(running)}
+    assert counts is not None and counts["slot"] == 1
+
+
+async def test_slot_without_a_run_row_survives_one_pass(
+    r: Redis, runs: dict[uuid.UUID, Any]
+) -> None:
+    # The API takes the slot before it commits the run row. A pass in between must
+    # not free the slot (that would let the key exceed its limit); a request that
+    # died there leaves a row-less slot that goes on the next pass.
+    key_id = uuid.uuid4()
+    in_flight, died = uuid.uuid4(), uuid.uuid4()
+    await r.sadd(keys.active_runs(key_id), str(in_flight), str(died))
+    reaper = make_reaper(r, FakeRuntime([]))
+
+    first = await reaper.run_once()
+    assert first is not None and first["slot"] == 0
+    assert await r.scard(keys.active_runs(key_id)) == 2
+
+    runs[in_flight] = SimpleNamespace(status="queued", finished_at=None)  # committed now
+    second = await reaper.run_once()
+    assert second is not None and second["slot"] == 1
+    assert await r.smembers(keys.active_runs(key_id)) == {str(in_flight)}
+
+
+async def test_slot_count_is_what_was_really_removed(
+    r: Redis, runs: dict[uuid.UUID, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The worker releases the slot (and writes the final status) between the
+    # reaper's SMEMBERS and its SREM: nothing is left to remove, nothing counted.
+    key_id = uuid.uuid4()
+    rid = uuid.uuid4()
+    await r.sadd(keys.active_runs(key_id), str(rid))
+
+    async def worker_finishes_meanwhile(_db: Any, run_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+        await r.srem(keys.active_runs(key_id), str(rid))
+        return dict.fromkeys(run_ids, "succeeded")
+
+    monkeypatch.setattr(repo, "run_statuses", worker_finishes_meanwhile)
+    counts = await make_reaper(r, FakeRuntime([])).run_once()
+    assert counts is not None and counts["slot"] == 0

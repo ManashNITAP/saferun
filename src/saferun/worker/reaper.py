@@ -30,7 +30,10 @@ What it cleans, and the rule for each:
   nothing) whose run finished more than ``TEARDOWN_GRACE_S`` ago, whose worker is
   dead, or that are older than any run can be: the proxy is disconnected and the
   network removed.
-* **Concurrency slots** whose run is finished (ADR 0034).
+* **Concurrency slots** whose run is finished (ADR 0034). A slot whose run has no
+  row yet is left alone on first sight: the API takes the slot *before* it
+  commits the row, so the request may still be in flight. It is removed only if
+  the row is still missing on this worker's next pass (the request died).
 * **Queue consumers** of dead workers with nothing pending.
 * Runs stuck in ``running`` are *not* handled here: queue recovery owns them (8.5).
 """
@@ -76,6 +79,7 @@ class Reaper:
         self.runtime = runtime
         self.r = svc.redis
         self._owner = ""
+        self._slots_without_row: set[str] = set()  # seen on the previous pass
 
     async def is_alive(self, worker_id: str) -> bool:
         if not worker_id:
@@ -236,17 +240,29 @@ class Reaper:
     # ----------------------------------------------------------------- slots
     async def _stale_slots(self) -> int:
         removed = 0
+        without_row: set[str] = set()
         async for key in self.r.scan_iter(match=keys.active_runs("*"), count=200):
             members: Any = await self.r.smembers(key)
             run_ids = [u for u in (_uuid(m) for m in members) if u is not None]
             if not run_ids:
                 continue
             async with self.svc.db() as db:
-                live = await repo.unfinished_run_ids(db, run_ids)
-            stale = [str(u) for u in run_ids if u not in live]
+                statuses = await repo.run_statuses(db, run_ids)
+            stale: list[str] = []
+            for u in run_ids:
+                status = statuses.get(u)
+                if status is None:
+                    if str(u) in self._slots_without_row:
+                        stale.append(str(u))  # missing on two passes: the request died
+                    else:
+                        without_row.add(str(u))  # maybe not committed yet
+                elif status in TERMINAL_STATUSES:
+                    stale.append(str(u))
             if stale:
-                await self.r.srem(key, *stale)
-                removed += len(stale)
+                # Count what was really removed: the worker may have released some
+                # of them between SMEMBERS and here.
+                removed += int(await self.r.srem(key, *stale))
+        self._slots_without_row = without_row
         return removed
 
     # ------------------------------------------------------------- consumers
