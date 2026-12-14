@@ -1,0 +1,61 @@
+{
+  "machine": {
+    "python": "3.12.16",
+    "measured_at": "2026-12-14T10:59:21Z",
+    "cpu_model": "AMD Ryzen 7 5800H with Radeon Graphics",
+    "docker_version": "29.9.2",
+    "os": "Docker Desktop",
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "cpus": 16,
+    "memory_gib": 7.4,
+    "cgroup": "2",
+    "runtimes": [
+      "io.containerd.runc.v2",
+      "nvidia",
+      "runc"
+    ]
+  },
+  "host_note": "Windows 11 laptop, AMD Ryzen 7 5800H, 15.4 GB RAM; Docker Desktop 29.9.2 (WSL2 VM)",
+  "e2e_hello_warm": {
+    "n": 26,
+    "p50": 695.7,
+    "p95": 3691.6,
+    "mean": 1314.3,
+    "min": 446.7,
+    "max": 4585.9
+  },
+  "start_warm": {
+    "n": 26,
+    "p50": 7.0,
+    "p95": 110.0,
+    "mean": 21.5,
+    "min": 5.0,
+    "max": 232.0
+  },
+  "warm_cold_fallbacks": 4,
+  "start_cold": {
+    "n": 30,
+    "p50": 5072.0,
+    "p95": 9932.0,
+    "mean": 5975.4,
+    "min": 3854.0,
+    "max": 12453.0
+  },
+  "cpu_sieve": {
+    "n": 30,
+    "p50": 198.0,
+    "p95": 1073.0,
+    "mean": 302.6,
+    "min": 139.0,
+    "max": 1680.0
+  },
+  "syscall_files": {
+    "n": 30,
+    "p50": 515.0,
+    "p95": 592.0,
+    "mean": 522.9,
+    "min": 466.0,
+    "max": 593.0
+  },
+  "runtime": "runc"
+}

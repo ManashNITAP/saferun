@@ -53,6 +53,7 @@ HEARTBEAT_INTERVAL_S = 5
 HEARTBEAT_TTL_S = 15
 MAX_ATTEMPTS = 2  # a one-shot run may be retried once after a worker crash (ADR 0009)
 SHUTDOWN_GRACE_S = 70  # max timeout (60 s) + watchdog grace + margin
+CLEANUP_DRAIN_S = 10  # then queued sandbox teardowns; the reaper handles the rest
 
 JobHandler = Callable[[Services, dict[str, str]], Awaitable[None]]
 
@@ -246,6 +247,7 @@ class Worker:
         if self.in_flight:
             log.info("worker_draining", in_flight=len(self.in_flight))
             await asyncio.wait(list(self.in_flight.values()), timeout=SHUTDOWN_GRACE_S)
+        await self.svc.cleanup.drain(CLEANUP_DRAIN_S)  # finished runs' sandboxes
         if self.svc.pool is not None:
             await self.svc.pool.close()  # SPEC 8.9: destroy our idle sandboxes on SIGTERM
         for t in tasks:

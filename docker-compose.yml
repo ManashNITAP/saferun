@@ -120,9 +120,9 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     deploy:
       replicas: 2
-    # SIGTERM -> finish in-flight runs (up to 70 s), then exit. Docker waits this long
-    # before SIGKILL.
-    stop_grace_period: 75s
+    # SIGTERM -> finish in-flight runs (up to 70 s), queued sandbox teardowns (up to
+    # 10 s), remove idle pool sandboxes, then exit. Docker waits this long before SIGKILL.
+    stop_grace_period: 90s
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }

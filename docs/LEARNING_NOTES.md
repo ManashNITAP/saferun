@@ -600,3 +600,84 @@ corresponding attack test fails. They run on every change, like unit tests.
    and asserts the outcome (killed, refused, not found) rather than the presence of
    a setting; when a test failed for the wrong reason, we fixed the assertion to
    state the property more precisely, never to make it easier to pass.
+
+---
+
+## Phase 6: gVisor runtime + benchmarks
+
+### Concepts
+
+**Why containers share a weakness.** A runc container is a normal Linux process
+with namespaces (its own view of processes, files, network) and cgroups (resource
+limits). Every system call it makes goes straight to the host kernel. Seccomp
+filters out the rarely needed ones, but hundreds remain, and one kernel bug in any
+of them can be enough to escape. That shared kernel is the main residual risk in
+our threat model.
+
+**What gVisor does.** gVisor (`runsc`) puts a second kernel in between, written in
+Go and running in user space: the **Sentry**. The sandboxed program's system calls
+are intercepted (by a "platform": `systrap` by default, or KVM) and handled by the
+Sentry, which implements Linux's behaviour itself. The Sentry makes only a small,
+fixed set of calls to the real kernel. File access goes through a separate helper
+(the **Gofer**) or an internal filesystem. A kernel exploit now has to break the
+Sentry first and then the much smaller host-call surface.
+
+**The price.** Intercepting a system call and handling it in Go costs far more than
+a native system call. Pure computation (a prime sieve in Python) makes few system
+calls, so it runs at almost native speed. Creating, reading and deleting 5,000 files
+makes tens of thousands of system calls, so that is where gVisor is expected to be
+slowest. Container start also costs more (the Sentry boots per sandbox). That is why
+the benchmark has both a CPU case and a syscall case.
+
+**Honest benchmarks.**
+- **Same machine, same conditions**, one case at a time, so the cases do not
+  disturb each other. Docker Desktop adds a VM, so absolute numbers only describe
+  this laptop.
+- **Percentiles, not averages.** We report p50 and p95 with the *nearest-rank*
+  method: the reported value is one we actually observed, not an interpolation.
+- **At least 30 iterations** per case: enough for a stable median and a rough p95
+  (with 30 samples the p95 is the 29th-fastest one).
+- **Measure what you claim.** "Sandbox start" is the worker's own timing of getting
+  a ready container; "end to end" is the client's wall clock around
+  `POST /v1/runs?wait=true`. They answer different questions.
+- **Never fill a gap with a guess.** runsc could not run here, so its column says
+  "not measured" until a real run exists.
+
+**Why gVisor could not run here.** Docker Desktop's engine lives in a VM that Docker
+manages; adding a runtime means changing that VM, which is unsupported. On Ubuntu
+(native or in WSL2 with Docker Engine) it is `apt install runsc` + `runsc install`
+(docs/SETUP.md). The CI workflow installs it on GitHub's Ubuntu runners.
+
+### Gotchas we hit
+- **The benchmark found a real bug.** Some "warm" runs took 6-7 s end to end while
+  their sandbox start (6 ms) and exec (~80 ms) were fast. Recording each run's
+  server-side phases showed the time was all *queue wait*, always on one worker.
+  Cause: a run kept its worker slot until `docker rm -f` finished (2-6 s on Docker
+  Desktop), so at ~1.5 runs/s cleanups filled every slot and new jobs waited in the
+  stream. Fix: free the slot when the result is written and tear down in a bounded
+  background queue (ADR 0036). Lesson: record the breakdown, not just the total.
+- **The script's docstring said it stored every sample; it stored only
+  summaries.** Fixed before publishing: the JSON now has every sample in order,
+  plus the server's phase timings for the end-to-end case.
+- **"Warm" is not guaranteed with two workers.** The script waits until the pools
+  hold 3 sandboxes, but a run can land on the worker whose own pool is empty. Those
+  runs are counted as fallbacks, not as warm samples.
+- **The default profile has 0.5 CPU.** The CPU-bound case runs under that CFS
+  quota (at most 50 ms of CPU per 100 ms), so a single-threaded loop runs slower
+  than it would with a whole core. Fine for comparing runtimes under the same
+  limits; wrong to read as "how fast Python is".
+
+### Explain it in an interview
+1. **runc vs gVisor in one sentence each?** runc: namespaces + cgroups + seccomp
+   around a process that talks to the host kernel directly. gVisor: the same, but
+   system calls go to a user-space kernel (the Sentry) first.
+2. **Which workloads slow down under gVisor and why?** Syscall-heavy ones (many
+   small files, many network calls, process creation): each call is intercepted and
+   emulated. CPU-bound code barely changes.
+3. **Why not use gVisor for everything?** Cost (slower starts and syscalls), some
+   compatibility gaps, and it needs a host where you control the Docker daemon.
+   The design makes it one setting (`SAFERUN_RUNTIME=runsc`) so the choice is
+   operational, not architectural.
+4. **How do you know your benchmark numbers are real?** The script writes every
+   sample to JSON with the machine details, the docs quote those files, and the
+   percentile method is defined in the code.

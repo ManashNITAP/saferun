@@ -16,7 +16,9 @@ import asyncio
 import hashlib
 import time
 import uuid
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from functools import partial
 
 import structlog
 from redis.asyncio import Redis
@@ -50,6 +52,46 @@ from saferun.worker.livelog import LiveLog
 log = get_logger(__name__)
 
 
+CLEANUP_CONCURRENCY = 8  # sandbox teardowns in flight per worker
+
+
+class Cleanup:
+    """Sandbox teardown off the run's critical path (ADR 0036).
+
+    Removing a container takes seconds on Docker Desktop. Done inside the run, it
+    held a worker slot, so under load new runs waited in the queue for other runs'
+    cleanup (measured: 6-7 s queue waits). Teardown now runs as background tasks,
+    at most ``limit`` at a time so a burst does not flood the Docker daemon. If the
+    worker dies first, the reaper removes containers of finished runs and unused
+    run networks.
+    """
+
+    def __init__(self, limit: int = CLEANUP_CONCURRENCY) -> None:
+        self._sem = asyncio.Semaphore(limit)
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    def submit(self, make: Callable[[], Awaitable[None]], what: str) -> None:
+        task = asyncio.create_task(self._run(make, what))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _run(self, make: Callable[[], Awaitable[None]], what: str) -> None:
+        async with self._sem:
+            try:
+                await make()
+            except Exception:
+                log.exception("cleanup_failed", what=what)
+
+    @property
+    def pending(self) -> int:
+        return len(self._tasks)
+
+    async def drain(self, timeout_s: float) -> None:
+        """Wait (bounded) for queued teardowns, e.g. on shutdown."""
+        if self._tasks:
+            await asyncio.wait(set(self._tasks), timeout=timeout_s)
+
+
 @dataclass
 class Services:
     """Everything the executor needs. Built once per worker process."""
@@ -63,6 +105,7 @@ class Services:
     scripts: Scripts
     pool: WarmPool | None = None
     networks: NetworkManager | None = None
+    cleanup: Cleanup = field(default_factory=Cleanup)
 
 
 @dataclass
@@ -220,6 +263,15 @@ async def _allowlist_sandbox(svc: Services, run: Run) -> _Sandbox:
     return _Sandbox(h, "cold", _ms_since(t0), 0, single_use=True, network=net)
 
 
+async def _teardown(svc: Services, run: Run, sb: _Sandbox) -> None:
+    """Destroy a single-use sandbox, then its allowlist network (in that order: a
+    network with a container still attached cannot be removed)."""
+    if sb.single_use:
+        await svc.runtime.destroy(sb.handle)
+    if sb.network is not None:
+        await _release_network(svc, run, sb.network)
+
+
 async def _release_network(svc: Services, run: Run, net: str) -> None:
     """After the sandbox is gone: disconnect the proxy, remove the network, free the slot."""
     if svc.networks is not None:
@@ -333,11 +385,10 @@ async def execute_run(svc: Services, run_id: uuid.UUID) -> str | None:
             await release()  # no-op unless we got here some other way (e.g. cancelled)
             if status != "discarded":
                 await _after_finish(svc, run, livelog, status, exit_code)
-            # Cleanup last: the client already has its result.
-            if sb is not None and sb.single_use:
-                await svc.runtime.destroy(sb.handle)
-            if sb is not None and sb.network is not None:
-                await _release_network(svc, run, sb.network)
+            # Cleanup last and in the background: the client already has its
+            # result, and this worker slot can take the next run (ADR 0036).
+            if sb is not None and (sb.single_use or sb.network is not None):
+                svc.cleanup.submit(partial(_teardown, svc, run, sb), f"run {run.id}")
         start_kind = sb.start_kind if sb is not None else "none"
         if status != "discarded":
             RUNS_TOTAL.labels(

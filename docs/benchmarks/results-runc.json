@@ -1,0 +1,363 @@
+{
+  "machine": {
+    "python": "3.12.16",
+    "measured_at": "2026-12-14T11:22:05Z",
+    "cpu_model": "AMD Ryzen 7 5800H with Radeon Graphics",
+    "docker_version": "29.9.2",
+    "os": "Docker Desktop",
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "cpus": 16,
+    "memory_gib": 7.4,
+    "cgroup": "2",
+    "runtimes": [
+      "io.containerd.runc.v2",
+      "nvidia",
+      "runc"
+    ]
+  },
+  "host_note": "Windows 11 laptop, AMD Ryzen 7 5800H, 15.4 GB RAM; Docker Desktop 29.9.2 (WSL2 VM)",
+  "e2e_hello_warm": {
+    "n": 25,
+    "p50": 630.7,
+    "p95": 1282.5,
+    "mean": 740.8,
+    "min": 491.0,
+    "max": 1401.0,
+    "samples": [
+      491.0,
+      701.2,
+      507.6,
+      1109.1,
+      546.3,
+      630.7,
+      609.6,
+      511.2,
+      603.2,
+      1282.5,
+      586.4,
+      822.3,
+      570.6,
+      598.5,
+      1009.1,
+      633.8,
+      829.6,
+      999.4,
+      551.0,
+      588.3,
+      1401.0,
+      669.7,
+      1012.3,
+      580.3,
+      676.1
+    ]
+  },
+  "e2e_hello_warm_server_phases_ms": [
+    {
+      "queue_wait": 118,
+      "sandbox_start": 6,
+      "exec": 95,
+      "total": 423
+    },
+    {
+      "queue_wait": 179,
+      "sandbox_start": 6,
+      "exec": 103,
+      "total": 551
+    },
+    {
+      "queue_wait": 76,
+      "sandbox_start": 6,
+      "exec": 66,
+      "total": 351
+    },
+    {
+      "queue_wait": 96,
+      "sandbox_start": 7,
+      "exec": 69,
+      "total": 633
+    },
+    {
+      "queue_wait": 137,
+      "sandbox_start": 6,
+      "exec": 84,
+      "total": 436
+    },
+    {
+      "queue_wait": 148,
+      "sandbox_start": 5,
+      "exec": 74,
+      "total": 417
+    },
+    {
+      "queue_wait": 53,
+      "sandbox_start": 6,
+      "exec": 69,
+      "total": 459
+    },
+    {
+      "queue_wait": 79,
+      "sandbox_start": 6,
+      "exec": 67,
+      "total": 370
+    },
+    {
+      "queue_wait": 132,
+      "sandbox_start": 7,
+      "exec": 69,
+      "total": 493
+    },
+    {
+      "queue_wait": 80,
+      "sandbox_start": 6,
+      "exec": 70,
+      "total": 1134
+    },
+    {
+      "queue_wait": 155,
+      "sandbox_start": 6,
+      "exec": 62,
+      "total": 405
+    },
+    {
+      "queue_wait": 333,
+      "sandbox_start": 7,
+      "exec": 113,
+      "total": 681
+    },
+    {
+      "queue_wait": 95,
+      "sandbox_start": 5,
+      "exec": 80,
+      "total": 450
+    },
+    {
+      "queue_wait": 198,
+      "sandbox_start": 6,
+      "exec": 93,
+      "total": 519
+    },
+    {
+      "queue_wait": 97,
+      "sandbox_start": 7,
+      "exec": 62,
+      "total": 510
+    },
+    {
+      "queue_wait": 186,
+      "sandbox_start": 5,
+      "exec": 71,
+      "total": 455
+    },
+    {
+      "queue_wait": 123,
+      "sandbox_start": 8,
+      "exec": 67,
+      "total": 447
+    },
+    {
+      "queue_wait": 453,
+      "sandbox_start": 6,
+      "exec": 65,
+      "total": 839
+    },
+    {
+      "queue_wait": 98,
+      "sandbox_start": 6,
+      "exec": 89,
+      "total": 416
+    },
+    {
+      "queue_wait": 178,
+      "sandbox_start": 11,
+      "exec": 84,
+      "total": 505
+    },
+    {
+      "queue_wait": 98,
+      "sandbox_start": 5,
+      "exec": 358,
+      "total": 642
+    },
+    {
+      "queue_wait": 124,
+      "sandbox_start": 6,
+      "exec": 61,
+      "total": 509
+    },
+    {
+      "queue_wait": 391,
+      "sandbox_start": 7,
+      "exec": 77,
+      "total": 822
+    },
+    {
+      "queue_wait": 159,
+      "sandbox_start": 9,
+      "exec": 74,
+      "total": 470
+    },
+    {
+      "queue_wait": 108,
+      "sandbox_start": 13,
+      "exec": 95,
+      "total": 428
+    }
+  ],
+  "start_warm": {
+    "n": 25,
+    "p50": 6.0,
+    "p95": 11.0,
+    "mean": 6.7,
+    "min": 5.0,
+    "max": 13.0,
+    "samples": [
+      6.0,
+      6.0,
+      6.0,
+      7.0,
+      6.0,
+      5.0,
+      6.0,
+      6.0,
+      7.0,
+      6.0,
+      6.0,
+      7.0,
+      5.0,
+      6.0,
+      7.0,
+      5.0,
+      8.0,
+      6.0,
+      6.0,
+      11.0,
+      5.0,
+      6.0,
+      7.0,
+      9.0,
+      13.0
+    ]
+  },
+  "warm_cold_fallbacks": 5,
+  "start_cold": {
+    "n": 30,
+    "p50": 4204.0,
+    "p95": 4868.0,
+    "mean": 4391.2,
+    "min": 2733.0,
+    "max": 12341.0,
+    "samples": [
+      12341.0,
+      4868.0,
+      2733.0,
+      4381.0,
+      4065.0,
+      4572.0,
+      3881.0,
+      4602.0,
+      4330.0,
+      3506.0,
+      2814.0,
+      4085.0,
+      4184.0,
+      4511.0,
+      4645.0,
+      3994.0,
+      4771.0,
+      4382.0,
+      3984.0,
+      4462.0,
+      4509.0,
+      3024.0,
+      3935.0,
+      4204.0,
+      3292.0,
+      3953.0,
+      4315.0,
+      4631.0,
+      4123.0,
+      4639.0
+    ]
+  },
+  "cpu_sieve": {
+    "n": 30,
+    "p50": 201.0,
+    "p95": 302.0,
+    "mean": 207.1,
+    "min": 142.0,
+    "max": 349.0,
+    "samples": [
+      214.0,
+      235.0,
+      203.0,
+      253.0,
+      201.0,
+      186.0,
+      349.0,
+      213.0,
+      213.0,
+      231.0,
+      187.0,
+      210.0,
+      202.0,
+      208.0,
+      238.0,
+      181.0,
+      180.0,
+      142.0,
+      302.0,
+      175.0,
+      211.0,
+      188.0,
+      195.0,
+      200.0,
+      204.0,
+      197.0,
+      192.0,
+      182.0,
+      171.0,
+      150.0
+    ]
+  },
+  "syscall_files": {
+    "n": 30,
+    "p50": 548.0,
+    "p95": 656.0,
+    "mean": 560.9,
+    "min": 483.0,
+    "max": 698.0,
+    "samples": [
+      490.0,
+      548.0,
+      582.0,
+      516.0,
+      546.0,
+      524.0,
+      631.0,
+      521.0,
+      513.0,
+      499.0,
+      578.0,
+      537.0,
+      543.0,
+      483.0,
+      586.0,
+      698.0,
+      502.0,
+      602.0,
+      656.0,
+      536.0,
+      561.0,
+      611.0,
+      639.0,
+      576.0,
+      600.0,
+      564.0,
+      522.0,
+      555.0,
+      547.0,
+      562.0
+    ]
+  },
+  "runtime": "runc"
+}
