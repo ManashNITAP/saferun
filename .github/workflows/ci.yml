@@ -1,0 +1,135 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint + types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen --extra mcp --all-groups
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+
+  unit:
+    name: unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["56379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s
+          --health-retries 10
+    env:
+      SAFERUN_TEST_REDIS_URL: redis://127.0.0.1:56379/15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen --extra mcp --all-groups
+      - run: uv run pytest -q -p no:cacheprovider
+
+  # The whole stack on Docker Engine: integration, attack and chaos suites against
+  # real containers. Run once per runtime. runsc (gVisor) cannot be installed on the
+  # Docker Desktop machine this was built on (ADR 0033); GitHub's Ubuntu runners can.
+  stack:
+    name: stack tests (${{ matrix.runtime }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [runc, runsc]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install gVisor (runsc)
+        if: matrix.runtime == 'runsc'
+        run: |
+          curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" \
+            | sudo tee /etc/apt/sources.list.d/gvisor.list
+          sudo apt-get update -q && sudo apt-get install -y -q runsc
+          sudo runsc install
+          sudo systemctl restart docker
+          docker run --rm --runtime=runsc hello-world
+          runsc --version
+
+      - name: Configure .env
+        run: |
+          cp .env.example .env
+          sed -i "s/^SAFERUN_ADMIN_TOKEN=.*/SAFERUN_ADMIN_TOKEN=$(openssl rand -hex 24)/" .env
+          sed -i "s/^SAFERUN_RUNTIME=.*/SAFERUN_RUNTIME=${{ matrix.runtime }}/" .env
+          sed -i "s/^DOCKER_SOCKET_GID=.*/DOCKER_SOCKET_GID=$(stat -c %g /var/run/docker.sock)/" .env
+          sed -i "s/^GRAFANA_ADMIN_PASSWORD=.*/GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 16)/" .env
+          docker info --format 'runtimes: {{range $k, $v := .Runtimes}}{{$k}} {{end}}'
+
+      - name: Build images
+        run: |
+          docker build -t saferun/sandbox-python:latest images/sandbox-python
+          docker compose --profile test build
+
+      - name: Start the stack
+        run: docker compose up -d --wait --wait-timeout 300
+
+      - name: Integration, attack and chaos tests
+        run: >
+          docker compose --profile test run --rm tests
+          python -m pytest tests/integration tests/attacks
+          -p no:cacheprovider -q -rs --durations=15
+
+      - name: No leaked sandboxes or networks
+        if: always()
+        run: |
+          docker ps -a --filter label=saferun=1 --format '{{.Names}} {{.Label "saferun.kind"}}'
+          leaked=$(docker ps -a --filter label=saferun=1 --format '{{.Label "saferun.kind"}}' | grep -vcE '^(pool|session)$' || true)
+          nets=$(docker network ls --filter name=saferun-run- -q | wc -l)
+          echo "leaked containers: $leaked, leaked run networks: $nets"
+          test "$leaked" = 0 && test "$nets" = 0
+
+      # Same runner, same hardware: bench the stack on runsc, switch it to runc, bench
+      # again. These numbers describe a GitHub runner, not the machine in BENCHMARKS.md.
+      - name: Benchmarks (runsc, then runc, on the same runner)
+        if: matrix.runtime == 'runsc'
+        run: |
+          note="GitHub Actions ubuntu-24.04 runner"
+          docker compose --profile test run --rm tests python scripts/bench.py --iterations 30 --out docs/benchmarks/ci --host-note "$note"
+          sed -i "s/^SAFERUN_RUNTIME=.*/SAFERUN_RUNTIME=runc/" .env
+          docker compose up -d --wait --wait-timeout 300
+          docker compose --profile test run --rm tests python scripts/bench.py --iterations 30 --out docs/benchmarks/ci --host-note "$note"
+
+      - name: Upload benchmark results
+        if: matrix.runtime == 'runsc'
+        uses: actions/upload-artifact@v7
+        with:
+          name: bench-ci-${{ matrix.runtime }}
+          path: docs/benchmarks/ci/
+          if-no-files-found: warn
+
+      - name: Service logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail 300 api worker proxy
+
+      - name: Stop
+        if: always()
+        run: docker compose down -v --remove-orphans

@@ -823,3 +823,90 @@ key with limits, never Docker access (a third layer).
 4. **How does MCP over stdio work?** The client spawns the server process and
    speaks JSON-RPC over its stdin/stdout: `initialize`, `tools/list`,
    `tools/call`. Our test does exactly that with `python -m mcp_server`.
+
+---
+
+## Phase 9: Load, chaos, CI, docs
+
+### Concepts
+
+**Load testing with Locust.** Locust starts many simulated users; each runs Python
+code in a loop (our `submit` posts a run and checks the result). It reports, per
+request name, the count, failures, and response-time percentiles. Three scenarios
+(SPEC 9.4): many small default runs (does the warm pool keep up?), a mix with cold
+runs (what happens when it cannot help?), and a burst against a low limit (does the
+limiter answer 429 quickly and keep the service healthy?).
+
+**Throughput vs latency.** Throughput is how many runs finish per second; latency
+is how long one run takes. Past a point, adding users raises latency (runs wait in
+the queue) without raising throughput: the system is saturated. Where that point is
+tells you the capacity of one host.
+
+**What limits throughput here.** Each worker runs at most `WORKER_CONCURRENCY`
+sandboxes at once, and a cold container start on Docker Desktop takes seconds. The
+pool hides start time only while it can refill as fast as runs consume it; under
+sustained load it drains and runs fall back to cold starts.
+
+**Chaos testing.** Break things on purpose and check that the system recovers by
+its own rules: `docker kill` a worker in the middle of a run, then check that the
+run is retried or marked `worker_lost`, and that the reaper removes the dead
+worker's containers. A system that has only been tested while healthy has not
+been tested.
+
+**CI.** Every push runs lint and types, unit tests (with a real Redis service),
+and the whole stack on Docker Engine on a fresh Ubuntu VM: integration, attack and
+chaos suites, once with runc and once with gVisor. The fresh VM is also a check that
+the setup steps in the repo are complete.
+
+**Locks with a timeout (leases).** A Redis lock with a TTL is really a *lease*: you
+hold it only until it expires. That protects against a holder that dies (the lock
+frees itself), but a holder that is merely *slow* can lose it without noticing and
+keep working while someone else takes it. The fixes: renew the lease while working
+(and check the renewal succeeded), stop when it fails, and release only if you
+still own it (compare-and-delete).
+
+### Gotchas we hit
+- **Locust "failures" were not failed runs.** In the saturation run Locust marked
+  36% of requests as failed; the `runs` table shows all 82 runs succeeded. The
+  requests used `wait=true`, and the API holds a request for at most `timeout_s` +
+  15 s before answering 202 "still running". Always check what a load tool counts
+  as a failure, and look at the server's own records.
+- **The bottleneck was not where the code is.** API, queue and warm path stayed
+  fast; container creation on Docker Desktop capped throughput at about 20 runs a
+  minute, and cold starts went from 4 s (alone) to 27 s (many at once). More
+  parallelism made each start slower without making the total faster.
+- **Two reapers at once.** The reaper's 25 s lock expired during a slow pass under
+  load, a second worker started its own pass, and both removed the same containers.
+  Separately, the reaper was removing finished runs' containers that the owning
+  worker was about to remove anyway. Found on the Grafana dashboard (the reaper line
+  climbing) and confirmed in the logs; fixed with lease renewal and a 120 s grace,
+  with unit tests that simulate a lock takeover.
+- **Read, check, act is a race.** The reaper read a key's concurrency slots, then
+  asked the database which runs were finished, then removed those slots. Between
+  the steps a worker could release a slot (the reaper then counted a removal that
+  never happened), and the API could take a slot just before committing its run
+  row (the reaper saw "no such run" and freed a slot that was in use). Fixes: count
+  what `SREM` really removed, and give row-less slots one pass of grace.
+- **`docker events` forgets.** The engine keeps only recent events, so counting
+  container creations for a window an hour ago was impossible from Docker itself.
+  Prometheus counters (pool hits, cold starts, pool size) answered the question.
+
+### Explain it in an interview
+1. **What limits SafeRun's throughput on one host, and how do you know?** Container
+   creation: every run needs a fresh container. In the saturation test queue wait
+   stayed under 1 s at p95 and warm starts at 5 ms, while cold starts took 27 s and
+   throughput flattened at 0.33 runs/s. The fix is faster container creation (Linux
+   Docker Engine, microVM snapshots) or more hosts, not more API or worker code.
+2. **Why not reuse containers to go faster?** Reuse means one user's files,
+   processes or `/tmp` could be seen by the next. Destroying is the only cleaning
+   that cannot miss anything. The pool moves the creation cost out of the request
+   instead; sessions are the explicit opt-in for reuse, for one key only.
+3. **Your lock has a TTL. What can go wrong?** A slow holder outlives it and two
+   holders work at once. Renew while working, stop when renewal fails, release
+   with compare-and-delete. Our load test hit exactly this.
+4. **Locust says 36% failures. Is the system broken?** Check the definition: those
+   were requests whose 25 s wait ran out; every run succeeded server-side. The real
+   finding is the latency, not an error rate.
+5. **What does CI prove that your laptop does not?** A fresh Ubuntu VM with Docker
+   Engine builds everything from the repo and runs the full stack suites, on runc and
+   on gVisor, so missing setup steps and Docker Desktop-only assumptions show up.
