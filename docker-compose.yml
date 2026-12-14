@@ -55,6 +55,12 @@ services:
       SAFERUN_RUN_LOG_TTL_SECONDS: ${SAFERUN_RUN_LOG_TTL_SECONDS:-3600}
       SAFERUN_LOG_LEVEL: ${SAFERUN_LOG_LEVEL:-INFO}
       SAFERUN_BLOB_DIR: /data/blobs
+    # Mounted here only so Docker fills the new volume from the image (the
+    # /data/blobs/runs folder, owned by the app user) once, before api and workers
+    # start. When several containers mount a new volume at the same moment, Docker's
+    # copy can race and fail with "mkdir .../runs: file exists" (seen in CI).
+    volumes:
+      - blobs:/data/blobs
     depends_on:
       postgres: { condition: service_healthy }
     networks: [backend]
@@ -83,7 +89,8 @@ services:
   # own "egress" network (internet access) and NOT on "backend", so even a proxy bug
   # cannot reach Postgres, Redis or the API. Workers connect it to each allowlist
   # run's internal network for that run only. The name is fixed: workers find it by
-  # this name, and sandboxes use http://saferun-proxy:3128.
+  # this name and give each sandbox the proxy's IP on its run network (DNS does not
+  # work inside gVisor, ADR 0037).
   proxy:
     build: ./proxy
     image: saferun/proxy:latest
