@@ -887,6 +887,12 @@ still own it (compare-and-delete).
   never happened), and the API could take a slot just before committing its run
   row (the reaper saw "no such run" and freed a slot that was in use). Fixes: count
   what `SREM` really removed, and give row-less slots one pass of grace.
+- **A second clone is not a fresh install.** `docker-compose.yml` pins
+  `name: saferun`, so a clone in another folder uses the *same* volumes (database,
+  blobs) as the first one, and `docker compose down -v` there would delete them.
+  The fresh-clone quickstart test used a temporary `COMPOSE_PROJECT_NAME` to get
+  empty volumes: setup, migrations from zero, the first run (`42`) and the chart
+  example all worked; then `down -v` removed only that project's volumes.
 - **`docker events` forgets.** The engine keeps only recent events, so counting
   container creations for a window an hour ago was impossible from Docker itself.
   Prometheus counters (pool hits, cold starts, pool size) answered the question.
