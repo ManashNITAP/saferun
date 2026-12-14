@@ -41,6 +41,7 @@ from saferun.sandbox.runtime import (
     KillReason,
     RuntimeName,
     SandboxError,
+    SandboxExit,
     SandboxHandle,
     SandboxSpec,
     StreamName,
@@ -209,6 +210,34 @@ class DockerRuntime:
             return bool(state.get("Running"))
 
         return await anyio.to_thread.run_sync(_inspect)
+
+    async def exit_state(self, h: SandboxHandle, wait_s: float = 0.0) -> SandboxExit | None:
+        """Did the whole sandbox stop on its own? None if it is still running.
+
+        Under gVisor the memory limit and the process limit apply to the sandbox's
+        own kernel (the Sentry): an out-of-memory or a fork bomb kills the *whole*
+        sandbox, not one process, and ``docker exec`` just loses its process (exit
+        128). Docker's view of the container then says what happened. ``wait_s``
+        covers the moment between the exec failing and Docker marking the
+        container as stopped.
+        """
+
+        def _inspect() -> dict[str, Any] | None:
+            try:
+                return cast(dict[str, Any], self._api.inspect_container(h.id)["State"])
+            except NotFound:
+                return None
+
+        deadline = time.monotonic() + wait_s
+        while True:
+            state = await anyio.to_thread.run_sync(_inspect)
+            if state is None:
+                return SandboxExit(oom_killed=False, exit_code=None)
+            if not state.get("Running"):
+                return SandboxExit(bool(state.get("OOMKilled")), state.get("ExitCode"))
+            if time.monotonic() >= deadline:
+                return None
+            await asyncio.sleep(0.2)
 
     # ------------------------------------------------------------ simple exec
     def _exec_create_sync(self, container_id: str, argv: list[str], stdin: bool = False) -> str:

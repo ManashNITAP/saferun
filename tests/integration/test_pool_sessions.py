@@ -90,8 +90,12 @@ def test_session_keeps_files_across_three_runs_then_closes(
     assert len(_containers(docker_client, session_id=sid)) == 1
 
     r1 = api.run(
+        "import os\n"
         "open('notes.txt', 'w').write('one\\n')\n"
-        "print(open('/sys/fs/cgroup/memory.max').read().strip())",
+        "p = '/sys/fs/cgroup/memory.max'\n"
+        "if not os.path.exists(p):  # gVisor shows a cgroup v1 view\n"
+        "    p = '/sys/fs/cgroup/memory/memory.limit_in_bytes'\n"
+        "print(open(p).read().strip())",
         session_id=sid,
     )
     assert r1["status"] == "succeeded", r1
@@ -135,11 +139,22 @@ def test_session_oom_detected_twice_and_session_survives(
     api: SafeRunClient, session_factory: Callable[..., dict[str, Any]]
 ) -> None:
     """The cgroup OOM counter never resets inside a container, so each run compares
-    against the count before it started (the baseline)."""
+    against the count before it started (the baseline).
+
+    Under gVisor the memory limit covers the sandbox's own kernel, so an OOM ends
+    the whole sandbox: the run is still reported as an OOM, and the session is
+    closed (a later run gets 409) instead of surviving."""
     sid = session_factory(memory_mb=128)["session_id"]
     for _ in range(2):
         bomb = api.run(MEMORY_BOMB, session_id=sid, timeout_s=20)
         assert (bomb["status"], bomb["error_reason"]) == ("killed", "oom_killed"), bomb
+        if bomb["runtime"] == "runsc":
+            session = api.http.get(f"/v1/sessions/{sid}").json()
+            assert session["status"] == "error", session
+            r = api.post_run("print('alive')", session_id=sid)
+            assert r.status_code == 409, r.text
+            assert r.json()["error"]["code"] == "session_not_active"
+            return
         ok = api.run("print('alive')", session_id=sid)
         assert ok["status"] == "succeeded" and ok["stdout"] == "alive\n"
 

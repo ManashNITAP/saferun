@@ -20,7 +20,12 @@ from saferun.limits import (
     WORKSPACE_DIR,
 )
 from saferun.sandbox.classify import RunStatus, classify
-from saferun.sandbox.runtime import ChunkCallback, SandboxHandle, SandboxRuntime
+from saferun.sandbox.runtime import ChunkCallback, SandboxExit, SandboxHandle, SandboxRuntime
+
+# `docker exec` reports 128 when it loses the process without an exit status, which
+# is what happens when the whole sandbox stops underneath it.
+EXEC_LOST = 128
+DIED_WAIT_S = 3.0
 
 
 @dataclass
@@ -35,7 +40,13 @@ class RunOutcome:
     truncated: bool
     exec_ms: int
     files: dict[str, bytes] = field(default_factory=dict)
-    sandbox_destroyed: bool = False
+    sandbox_destroyed: bool = False  # we destroyed it to stop the run
+    sandbox_died: bool = False  # it stopped on its own (see SandboxExit)
+
+    @property
+    def sandbox_gone(self) -> bool:
+        """The sandbox cannot be used again (matters for sessions)."""
+        return self.sandbox_destroyed or self.sandbox_died
 
 
 def to_text(data: bytes) -> str:
@@ -79,15 +90,32 @@ async def run_code(
         cancel=cancel,
     )
 
-    oom_killed: bool | None = None
-    if result.exit_code in (124, 137) and not result.sandbox_destroyed and oom_baseline is not None:
-        count = await runtime.oom_kill_count(h)
-        oom_killed = None if count is None else count > oom_baseline
-    status, reason = classify(result, timeout_s, oom_killed)
+    # Did the sandbox itself stop? Under runc an OOM kills one process and the
+    # container lives on; under gVisor it (and a fork bomb) takes the whole sandbox
+    # down. Only abnormal endings are checked; a lost exec waits for Docker to see it.
+    died: SandboxExit | None = None
+    if result.exit_code != 0 and result.killed_reason is None and not result.sandbox_destroyed:
+        lost = result.exit_code is None or result.exit_code == EXEC_LOST
+        died = await runtime.exit_state(h, wait_s=DIED_WAIT_S if lost else 0.0)
 
     notes: list[str] = []
+    if died is not None:
+        status: RunStatus = "killed"
+        reason: str | None = "oom_killed" if died.oom_killed else "sandbox_died"
+        notes.append(
+            "[saferun] the sandbox stopped during the run: "
+            + ("out of memory" if died.oom_killed else f"it exited ({died.exit_code})")
+        )
+    else:
+        oom_killed: bool | None = None
+        evidence = oom_baseline is not None and not result.sandbox_destroyed
+        if result.exit_code in (124, 137) and evidence:
+            count = await runtime.oom_kill_count(h)
+            oom_killed = None if count is None or oom_baseline is None else count > oom_baseline
+        status, reason = classify(result, timeout_s, oom_killed)
+
     out_files: dict[str, bytes] = {}
-    if not result.sandbox_destroyed and status != "cancelled":
+    if not result.sandbox_destroyed and died is None and status != "cancelled":
         collected = await runtime.get_files(
             h, OUT_DIR, OUTPUT_FILES_MAX_BYTES, OUTPUT_FILES_MAX_COUNT
         )
@@ -114,4 +142,5 @@ async def run_code(
         exec_ms=result.duration_ms,
         files=out_files,
         sandbox_destroyed=result.sandbox_destroyed,
+        sandbox_died=died is not None,
     )

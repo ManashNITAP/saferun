@@ -97,10 +97,17 @@ def test_07_write_system_files(api: SafeRunClient) -> None:
         "        print('WROTE', p)\n"
         "    except OSError as e:\n"
         "        print('DENIED', p, e.strerror)\n"
+        "root = [l.split()[3].split(',') for l in open('/proc/self/mounts') if l.split()[1] == '/']\n"
+        "print('ROOT', 'ro' if root and 'ro' in root[-1] else 'rw')\n"
     )
     run = api.run(code)
-    assert "WROTE" not in run["stdout"], run["stdout"]
-    assert run["stdout"].count("Read-only file system") == 4
+    out = run["stdout"]
+    assert "WROTE" not in out, out
+    assert "ROOT ro" in out, out  # the root filesystem is mounted read-only
+    # All four refused: EROFS under runc; gVisor checks ownership first (EACCES).
+    denied = [ln for ln in out.splitlines() if ln.startswith("DENIED ")]
+    assert len(denied) == 4, out
+    assert all(ln.endswith(("Read-only file system", "Permission denied")) for ln in denied), out
 
 
 def test_08_read_host_secrets(api: SafeRunClient) -> None:

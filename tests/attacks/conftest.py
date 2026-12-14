@@ -18,10 +18,13 @@ from tests.conftest import SafeRunClient, assert_no_leaked_sandboxes
 
 # Prints the sandbox's container id. Docker bind-mounts /etc/hostname from
 # <docker root>/containers/<id>/hostname, and mountinfo shows that source path.
+# The sandbox's own container id, seen from inside: runc shows it in the bind
+# mount of /etc/hostname (mountinfo); gVisor shows it in /proc/self/cgroup.
 PRINT_CONTAINER_ID = (
-    "import re\n"
-    "m = [re.search(r'containers/([0-9a-f]{64})/hostname', l) for l in open('/proc/self/mountinfo')]\n"
-    "print('CID=' + next((x.group(1) for x in m if x), 'unknown'))\n"
+    "import re as _re\n"
+    "_m = _re.search(r'containers/([0-9a-f]{64})/hostname', open('/proc/self/mountinfo').read())"
+    " or _re.search(r':/([0-9a-f]{64})$', open('/proc/self/cgroup').read(), _re.M)\n"
+    "print('CID=' + (_m.group(1) if _m else 'unknown'))\n"
 )
 CID_RE = re.compile(r"CID=([0-9a-f]{64}|unknown)")
 

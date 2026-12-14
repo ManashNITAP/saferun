@@ -68,6 +68,14 @@ class ExecResult:
 
 
 @dataclass
+class SandboxExit:
+    """How a sandbox stopped *by itself* (not by us)."""
+
+    oom_killed: bool  # Docker saw the memory limit's OOM killer end it
+    exit_code: int | None  # None if the container is already gone
+
+
+@dataclass
 class CollectedFiles:
     """Files copied out of ``/workspace/out`` after a run."""
 
@@ -114,3 +122,7 @@ class SandboxRuntime(Protocol):
     async def is_running(self, h: SandboxHandle) -> bool: ...
 
     async def oom_kill_count(self, h: SandboxHandle) -> int | None: ...
+
+    async def exit_state(self, h: SandboxHandle, wait_s: float = 0.0) -> SandboxExit | None:
+        """None while the sandbox runs (waiting up to ``wait_s`` for it to stop)."""
+        ...

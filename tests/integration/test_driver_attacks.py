@@ -104,17 +104,20 @@ for path in ['/usr/local/lib/python3.12/evil.py', '/etc/passwd', '/bin/sh', '/ev
         print('WROTE', path)
     except OSError as e:
         print('blocked', path, e.strerror)
+root = [l.split()[3].split(',') for l in open('/proc/self/mounts') if l.split()[1] == '/']
+print('root', 'mount', 'ro' if root and 'ro' in root[-1] else 'rw')
 """
     res = await run_py(code)
     assert "WROTE" not in res.stdout
     lines = dict(line.split(" ", 2)[1:] for line in res.stdout.splitlines())
-    # Creating new files anywhere outside the tmpfs areas: read-only root filesystem.
-    assert lines["/usr/local/lib/python3.12/evil.py"] == "Read-only file system"
-    assert lines["/evil"] == "Read-only file system"
-    # Existing system files: the kernel checks ownership first (we are uid 65534,
-    # they belong to root), so the read-only mount is a second, independent wall.
-    assert lines["/etc/passwd"] in ("Permission denied", "Read-only file system")
-    assert lines["/bin/sh"] in ("Permission denied", "Read-only file system")
+    # The root filesystem itself is mounted read-only (checked from inside).
+    assert lines["mount"] == "ro", res.stdout
+    # Every write is refused. Which check answers first differs by kernel: Linux
+    # (runc) reports the read-only mount (EROFS) for new files; gVisor checks
+    # ownership first (we are uid 65534, the directories belong to root) and says
+    # EACCES. Either way the mount above is a second, independent wall.
+    for path in ("/usr/local/lib/python3.12/evil.py", "/evil", "/etc/passwd", "/bin/sh"):
+        assert lines[path] in ("Read-only file system", "Permission denied"), res.stdout
 
 
 # 8
