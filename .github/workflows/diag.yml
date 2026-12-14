@@ -1,0 +1,68 @@
+name: diag-runsc
+on:
+  push:
+    branches: [diag-runsc]
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install gVisor
+        run: |
+          curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
+          sudo apt-get update -q && sudo apt-get install -y -q runsc
+          sudo runsc install
+          sudo systemctl restart docker
+          runsc --version
+      - name: Build images
+        run: |
+          docker build -q -t saferun/sandbox-python:latest images/sandbox-python
+          cp .env.example .env
+          sed -i "s/^DOCKER_SOCKET_GID=.*/DOCKER_SOCKET_GID=$(stat -c %g /var/run/docker.sock)/" .env
+          docker compose --profile test build -q tests
+      - name: Raw docker diagnostics
+        run: |
+          set -x
+          IMG=saferun/sandbox-python:latest
+          box() { docker run -d --runtime=runsc --init --user 65534:65534 --read-only \
+            --tmpfs /workspace:rw,nosuid,nodev,size=128m --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
+            --cap-drop ALL --security-opt no-new-privileges --ipc private --hostname sandbox -w /workspace \
+            --memory "$1" --memory-swap "$1" --pids-limit "$2" --network none --name "$3" $IMG sleep infinity; }
+          st() { docker inspect "$1" --format '{{json .State}}'; }
+          box 256m 64 ro
+          docker cp diag/probe.py ro:/tmp/probe.py || true
+          docker exec -i ro python - < diag/probe.py; echo "probe exit $?"
+          docker rm -f ro
+          for limit in 128m; do
+            box $limit 64 mb
+            docker exec -i mb timeout -s KILL 30 python - < diag/membomb.py; echo "MEMBOMB exec exit $?"
+            st mb; docker exec mb echo alive; echo "MEMBOMB after exit $?"
+            docker logs mb 2>&1 | tail -5
+            docker rm -f mb
+          done
+          for pids in 64 1024; do
+            box 256m $pids fb
+            timeout 90 docker exec -i fb timeout -s KILL 5 python - < diag/forkbomb.py; echo "FORKBOMB pids=$pids exec exit $?"
+            st fb; docker exec fb echo alive; echo "FORKBOMB pids=$pids after exit $?"
+            docker rm -f fb
+          done
+          sudo dmesg | grep -i -E "oom|killed process" | tail -10 || true
+      - name: DNS and IP on an internal network
+        run: |
+          set -x
+          docker network create --internal diagnet
+          docker run -d --name peer --network diagnet busybox:1.37 httpd -f -p 8080 -h /
+          ip=$(docker inspect peer --format '{{(index .NetworkSettings.Networks "diagnet").IPAddress}}')
+          echo "peer ip $ip"
+          docker run --rm --runtime=runsc --network diagnet busybox:1.37 sh -c "cat /etc/resolv.conf; nslookup peer; echo nslookup \$?; wget -qO- -T 3 http://peer:8080/ >/dev/null; echo wget-name \$?; wget -qO- -T 3 http://$ip:8080/ >/dev/null; echo wget-ip \$?"
+          docker run --rm --network diagnet busybox:1.37 sh -c "wget -qO- -T 3 http://peer:8080/ >/dev/null; echo runc-wget-name \$?"
+      - name: Through the SafeRun driver (saferun-cli)
+        run: |
+          for s in membomb forkbomb probe; do
+            echo "=== $s"
+            docker compose --profile test run --rm --no-deps tests saferun-cli run diag/$s.py --runtime runsc --timeout 10 --memory 128 2>&1 | tail -15
+          done
