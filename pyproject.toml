@@ -36,6 +36,7 @@ dev = [
     "mypy>=1.11",
     "websockets>=12",
     "types-docker>=7.1",
+    "mcp>=1.2",  # unit tests drive the MCP server with a real MCP client
 ]
 load = ["locust>=2.29"]
 

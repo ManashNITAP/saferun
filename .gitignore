@@ -26,3 +26,6 @@ locust-results/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Demo agent output
+demo_out/

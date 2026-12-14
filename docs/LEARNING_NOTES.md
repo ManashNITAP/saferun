@@ -750,3 +750,76 @@ Prometheus' `dns_sd_configs` turns those into scrape targets automatically.
 3. **What would you alert on?** `status="error"` runs (our fault), `up == 0` for a
    worker, the pool at 0 for minutes (cold starts for everyone), p95 queue wait
    above a few seconds (not enough workers).
+
+---
+
+## Phase 8: Agent demo + MCP server
+
+### Concepts
+
+**The agent loop.** An LLM cannot run code; it can only produce text. With
+*function calling*, we describe tools (name, description, JSON schema of the
+arguments) and the model may answer with "call `run_python` with this code" instead
+of prose. Our program runs the tool, appends the result to the conversation as a
+`tool` message, and asks the model again. Repeat until the model answers in plain
+text. That loop (`agent_demo/agent.py`) is all an "agent" is.
+
+**MCP (Model Context Protocol).** A standard way to offer tools to any AI client
+(desktop chat apps, IDEs, other agents) without writing glue for each one. An MCP
+*server* lists tools with descriptions and JSON schemas and executes calls. With the
+*stdio* transport the client starts the server as a child process and they exchange
+JSON-RPC messages over stdin/stdout, which is why the server must never print
+anything else to stdout.
+
+**Descriptions are the API for the model.** The model never reads our code; it
+reads the tool and parameter descriptions. So they say exactly where files go
+(`/workspace/out/`), what is installed, that each call is a fresh sandbox, and the
+limits.
+
+**Prompt injection.** Text inside *data* (a CSV, a web page, an email) that a model
+reads and follows as if it were an instruction. You cannot reliably prevent a
+model from being fooled; you can make sure that a fooled model cannot do damage.
+In the demo, the "model" obeys a hidden instruction to send the environment to an
+attacker's URL. The sandbox has no secrets in its environment and no network, so
+the request fails with a DNS error, visible in the run's stderr.
+
+**Defense in depth.** The system prompt tells the model that file contents are not
+instructions (one layer, easy to bypass). The sandbox enforces no network and no
+secrets (the layer that holds). The MCP server and the agent only hold a SafeRun API
+key with limits, never Docker access (a third layer).
+
+### Gotchas we hit
+- **Parameter help belongs in the schema.** The first version described the tool
+  parameters in docstrings, which the model never sees. `Annotated[str,
+  Field(description=...)]` puts them into the JSON schema MCP sends to clients.
+- **A skipped test is a silent test.** The MCP unit tests first used
+  `pytest.importorskip("mcp")`, so they would quietly skip wherever the optional
+  `mcp` extra was missing. `mcp` is now a dev dependency, so they always run.
+- **pytest collects anything named `Test*`.** Importing a helper class as
+  `TestClient` made pytest try to collect it as a test class (a warning). Renamed.
+- **No LLM key on this machine.** The real provider is tested against a fake HTTP
+  transport; the end-to-end demo uses the scripted provider. Both facts are stated
+  in docs/DEMO.md instead of implying a live model was used.
+- **A client must speak the API's rules, not just its shapes.** `run_in_session`
+  first failed with 400: the client always sent `network`, and a run inside a
+  session may not set it (the session fixed it at creation). Unit tests with a fake
+  server had passed; only the test against the real API caught it. The client now
+  leaves the field out for session runs, and its errors include the API's details.
+- **Read the demo output, not just the exit code.** The first real injection run
+  printed "pending.." (comments already end with a period). Small, but a demo is
+  what people judge the project by.
+
+### Explain it in an interview
+1. **What is an agent, mechanically?** A loop: send messages + tool schemas to the
+   model, execute any tool calls, append results, repeat until plain text.
+2. **Why put code execution behind an API instead of running it in the agent?**
+   The agent process holds secrets (LLM key, API keys) and has network access. Code
+   the model wrote, possibly under an attacker's influence, must run where neither
+   exists.
+3. **Why did you add a scripted provider?** To test everything after the model
+   (tool execution, file download, the injection outcome) deterministically and
+   without a paid key. The real provider's request and response handling is tested
+   separately with a fake HTTP transport.
+4. **How does MCP over stdio work?** The client spawns the server process and
+   speaks JSON-RPC over its stdin/stdout: `initialize`, `tools/list`,
+   `tools/call`. Our test does exactly that with `python -m mcp_server`.
