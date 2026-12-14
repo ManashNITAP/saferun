@@ -67,7 +67,7 @@ filterwarnings = ["ignore::DeprecationWarning:docker.*"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-extend-exclude = ["migrations/versions"]
+extend-exclude = ["migrations/versions", "*.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "S", "ASYNC", "RUF"]
@@ -78,7 +78,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S", "B011", "ASYNC"]
+"tests/**" = ["S", "B011", "ASYNC", "E501"]  # tests embed sandbox code in strings
 "scripts/**" = ["S603", "S607"]
 
 [tool.mypy]

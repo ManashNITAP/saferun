@@ -42,7 +42,8 @@ class Settings(BaseSettings):
     run_log_ttl_seconds: int = Field(default=3600, ge=60)
 
     # --- security ---------------------------------------------------------------
-    admin_token: str = "change-me"
+    # Placeholder on purpose: the API refuses admin calls until a real token is set.
+    admin_token: str = "change-me"  # noqa: S105
     auth_cache_ttl_seconds: float = 30.0
     max_body_bytes: int = 15 * 1024 * 1024
 

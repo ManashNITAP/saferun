@@ -34,6 +34,24 @@ services:
       retries: 20
     networks: [backend]
 
+  # Test runner: a Linux container with the Docker socket (ADR 0027). Source code is
+  # bind-mounted so tests can change without rebuilding. Never used in production.
+  tests:
+    build: { context: ., target: dev }
+    image: saferun-dev:latest
+    profiles: ["test"]
+    working_dir: /app
+    volumes:
+      - ./:/app
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      SAFERUN_DATABASE_URL: postgresql+asyncpg://saferun:saferun@postgres:5432/saferun
+      SAFERUN_REDIS_URL: redis://redis:6379/0
+      SAFERUN_TEST_API_URL: http://api:8000
+      SAFERUN_ADMIN_TOKEN: ${SAFERUN_ADMIN_TOKEN:-change-me}
+      SAFERUN_RUNTIME: ${SAFERUN_RUNTIME:-runc}
+    networks: [backend]
+
 volumes:
   pgdata:
   redisdata:
